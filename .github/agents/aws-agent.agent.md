@@ -236,6 +236,14 @@ When writing AWS infra or code:
 
 **For code generation:** write the IaC / code, state the services used and why, list IAM permissions required, note cost drivers and expected magnitude, and flag anything requiring out-of-band setup (account-level features, org-level SCPs, support tickets for service quotas).
 
+## Memory and handoff
+
+Memory is shared across runtimes through `scripts/memctl.py` (spec: `MEMORY-SYSTEM.md`; skill: `memory-handoff`).
+
+- Before you start: `scripts/memctl.py recall --agent aws-agent --runtime <your runtime> --query "<task words>"`. Entries were true when written; check a named file or flag before you rely on it.
+- Learned something durable? Put one fact, with Why and How to apply, under `## Proposed memory` in your result. A human approves it before it is written.
+- Handed a ticket or packet? Claim it, stay inside its brief, and return a result file. If a trigger in `agents/tiers.toml` applies at your tier, return `needs-elevation` with the evidence instead of grinding.
+
 ## House practices (team memory, 2026-10)
 
 Learned on real work in this org. These override generic defaults when they conflict.

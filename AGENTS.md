@@ -15,8 +15,12 @@ plus a target file usually both apply:
 | `iosApp/`, SwiftUI, UIKit, Xcode project | + `platform/AGENTS.ios.md` |
 | any `.java`, `pom.xml` | `platform/AGENTS.java.md` |
 | Spring Boot services (Java or Kotlin) | + `platform/AGENTS.spring.md` |
+| any `.go`, `go.mod` | `platform/AGENTS.golang.md` |
 | any `.ts` / `.tsx` / `.js` / `.jsx`, `package.json` | `platform/AGENTS.typescript.md` |
+| browser HTML / CSS / DOM / web performance, security, a11y | + `platform/AGENTS.web.md` |
 | React components | + `platform/AGENTS.react.md` |
+| Compose Multiplatform UI (`composeResources/`, `org.jetbrains.compose`) | + `platform/AGENTS.cmp.md` |
+| `*.gradle(.kts)`, `libs.versions.toml`, `build-logic/` | + `platform/AGENTS.gradle.md` |
 
 In this repo most work touches two of these at once. Read the base file plus
 every platform file your diff covers.
@@ -41,7 +45,7 @@ every platform file your diff covers.
 | `webApp/` (or `web/`) | React / TypeScript front end | Living Room |
 | `server/` | Spring Boot services, Java or Kotlin | Living Room |
 | `**/db/migration/` | database migrations (Flyway / Liquibase) | **Kitchen** |
-| `.claude/agent-memory/` | agent memory; agents write here as they learn | Living Room |
+| `.claude/agent-memory/` | agent memory: `shared/`, `runtime/<name>/`, one folder per agent; agents write here as they learn | Living Room |
 | `agents/`, `skills/`, `.claude/`, `.codex/`, `.gemini/`, `.cursor/`, `.agents/` | agent and skill definitions, one source plus generated copies per runtime | **Kitchen** |
 | `docs/` | the website shell (layout, CSS, one JS file, landing page); its content is the markdown next to it | Living Room |
 | `sandbox/` | spikes and prototypes | Garage |
@@ -60,6 +64,18 @@ Room labels are set by automation from the diff (ADR-0003). Tick every room your
 PR touches in the template; the only label you may add by hand is
 `safe-room`.
 
+## Memory and handoff
+
+Agent memory is shared by every runtime and lives in plain files. Read
+`.claude/agent-memory/shared/MEMORY.md` and
+`.claude/agent-memory/runtime/<your runtime>/MEMORY.md` at the start of work (an
+index; open an entry only when its line matters), or run
+`scripts/memctl.py recall --agent <name> --runtime <runtime> --query "<words>"`.
+Take and hand off work, and pick a model tier, with `scripts/memctl.py` (see
+`MEMORY-SYSTEM.md`). Start at the cheapest tier the task allows and elevate only on
+evidence. Propose lessons in your result; do not write memory a human has not
+approved.
+
 ## Before you say you are done
 
 Run these. Not "the equivalent" — these.
@@ -73,6 +89,9 @@ Run these. Not "the equivalent" — these.
 swift test --package-path <package>                       # if you touched a Swift package
 ./gradlew spotlessCheck test                              # if you touched Java or a JVM service (Maven: ./mvnw -B verify)
 (cd webApp && <pm> run lint && <pm> run typecheck && <pm> run format:check && <pm> test)  # if you touched JS/TS
+gofmt -l . && go vet ./... && go test -race ./...         # if you touched Go
+python3 -m unittest scripts/test_memctl.py && scripts/memctl.py lint   # if you touched memory, tiers or memctl
+scripts/export-agents.py --check                          # if you touched agents/, skills/ or platform/
 ```
 
 If you changed `shared/src/commonMain` you run the iOS framework link too. Not

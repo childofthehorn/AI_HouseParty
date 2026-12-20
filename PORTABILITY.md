@@ -2,7 +2,7 @@
 
 The rules, gates and agents here are written once and read by more than one
 runtime. This page says what each runtime reads, what we generate for it, and
-what does not carry over. Checked against official docs on 2026-10-04; links at
+what does not carry over. Checked against official docs on 2026-10-04, and on 2026-12-20 for Qwen Code, Kimi Code CLI and the memory system; links at
 the bottom. Anything marked *unconfirmed* was not in an official page.
 
 ## Contents
@@ -17,11 +17,11 @@ the bottom. Anything marked *unconfirmed* was not in an official page.
 
 | File | Read natively by |
 |---|---|
-| `AGENTS.md` | Codex, GitHub Copilot, Cursor; Gemini CLI with `"context": {"fileName": ["AGENTS.md", "GEMINI.md"]}` in `.gemini/settings.json` |
+| `AGENTS.md` | Codex, GitHub Copilot, Cursor, Qwen Code, Kimi Code CLI; Gemini CLI with `"context": {"fileName": ["AGENTS.md", "GEMINI.md"]}` in `.gemini/settings.json` (or the generated `GEMINI.md`, which imports it); Claude Code only when no `CLAUDE.md` exists (the generated `CLAUDE.md` imports it) |
 | `platform/AGENTS.<stack>.md` | every runtime, because `AGENTS.md` tells the agent which one to open for the files in the diff. Copilot and Cursor also get them auto-attached by path (generated, below) |
 | `.github/` gates, `scripts/`, `adr/` | runtime-independent |
 | `.claude/agents/*.md`, `.claude/skills/` | Claude Code, and also Copilot and Cursor, which scan those paths |
-| `.claude/agent-memory/` | plain markdown; Claude Code loads it as agent memory, any other agent reads `MEMORY.md` on instruction |
+| `.claude/agent-memory/`, `scripts/memctl.py`, `agents/tiers.toml` | plain markdown, plain Python, plain TOML: shared memory, work board and model tiers for every runtime. Claude Code also loads an agent's own folder as agent memory. See [`MEMORY-SYSTEM.md`](MEMORY-SYSTEM.md) |
 
 ## What we generate
 
@@ -37,6 +37,9 @@ flowchart LR
   X --> G[".gemini/agents/*.md"]
   X --> P[".github/agents/*.agent.md<br/>.github/instructions/*.instructions.md"]
   X --> R[".cursor/rules/*.mdc"]
+  X --> Q[".qwen/agents/*.md"]
+  X --> K[".agents/agents/*.md<br/>Kimi Code CLI"]
+  X --> CX["CLAUDE.md · GEMINI.md · QWEN.md<br/>roots importing AGENTS.md + memory indexes"]
   A --> SDK["agents/sdk/openai_agents_house.py<br/>OpenAI Agents SDK loader (reads at runtime)"]
 ```
 
@@ -48,6 +51,12 @@ flowchart LR
 | `.github/agents/<name>.agent.md` | Copilot | `name`, `description`; bodies over 30,000 characters are trimmed to the intro plus a pointer to the full file |
 | `.github/instructions/<stack>.instructions.md` | Copilot | the platform file with `applyTo` globs |
 | `.cursor/rules/<stack>.mdc` | Cursor | the platform file with `globs` |
+| `.qwen/agents/<name>.md` | Qwen Code | `name`, `description`, `model: inherit` |
+| `.agents/agents/<name>.md` | Kimi Code CLI | `name`, `description`; Kimi has no `model` field (*whether it requires other fields is unconfirmed*) |
+| `CLAUDE.md`, `GEMINI.md`, `QWEN.md` | Claude Code, Gemini CLI, Qwen Code | import `AGENTS.md` (not for Qwen, which reads it itself) and the shared + per-runtime memory indexes |
+
+`--apply-tiers` also writes each agent's tier model into the Codex, Gemini and Qwen
+files; off by default, so they use the runtime's own model.
 
 The path globs live in `PLATFORM_GLOBS` at the top of the script. They assume the
 `AGENTS.md` layout; change them with it.
@@ -109,12 +118,31 @@ print(Runner.run_sync(house["host-agent"], "Review PR 123 against our architectu
   `architecture-review` detect this and do the core lenses themselves, marking
   the report single-reviewer.
 
+### Qwen Code
+
+- Reads `QWEN.md` and `AGENTS.md`, with `@path` imports. Its own auto-memory is per user under `~/.qwen/`, not in the repo: use `memctl.py`, not `/remember`, for house memory.
+- Agents: `.qwen/agents/*.md`; `model` takes `inherit`, `fast`, an id, or `authType:id`. It also parses Claude's extra fields.
+- Skills: whether it reads `.agents/skills` is *unconfirmed*.
+- Qwen models are also reachable from Claude Code through DashScope's Anthropic-compatible endpoint; each endpoint pairs with its own key type.
+
+### Kimi Code CLI
+
+- `MoonshotAI/kimi-cli` is archived; its successor reads `AGENTS.md` (project, `~/.agents/`, `~/.kimi-code/`).
+- Agents: `.kimi-code/agents/` and `.agents/agents/`; no `model` field (set models in `~/.kimi-code/config.toml`). No memory feature beyond saved sessions, so it gets memory through `AGENTS.md`'s pointer or a handoff packet.
+- To run Kimi models inside Claude Code, set `ANTHROPIC_BASE_URL=https://api.moonshot.ai/anthropic`, the auth token, and every tier variable plus `CLAUDE_CODE_SUBAGENT_MODEL`.
+
+### Antigravity CLI
+
+Google's docs say Gemini CLI was replaced by Antigravity CLI for unpaid and Google One users
+on 2026-06-18. Which of these files it reads is *unconfirmed*; check its docs before relying on it.
+
 ## What does not carry over
 
 | Claude Code feature | Elsewhere |
 |---|---|
 | `tools:` allowlists (`Read`, `Grep`, `Bash`, …) | ignored; Copilot and Gemini default to all tools, Cursor always inherits. The SDK loader maps them to capabilities |
-| `memory: project` auto-loading | the folder is plain markdown; the persona files tell the agent to read `MEMORY.md` first |
+| `memory: project` auto-loading | the folder is plain markdown; `AGENTS.md` and the generated root files point every runtime at the indexes, and `memctl.py recall` prints them |
+| `model:` aliases (`haiku`, `sonnet`, `opus`) | other runtimes take their own ids; `agents/tiers.toml` maps a tier to each runtime's model, and Kimi ignores the field |
 | Skill frontmatter `context: fork`, `agent:`, `background:`, `argument-hint:` | stripped in `.agents/skills/`; the skill body says how to run without them |
 | `$ARGUMENTS` substitution | the skill body also accepts the subject from the request text |
 | `claude --agent host-agent` | load `agents/person/host-agent.md` (or the exported TOML / `.agent.md`) as the session's instructions |
@@ -131,4 +159,9 @@ Kitchen.
 - Agent Skills specification <https://agentskills.io/specification>; Claude-only fields <https://code.claude.com/docs/en/skills>
 - Copilot: repository instructions <https://docs.github.com/en/copilot/how-tos/configure-custom-instructions/add-repository-instructions>; custom agents <https://docs.github.com/en/copilot/reference/custom-agents-configuration>; skills <https://docs.github.com/en/copilot/concepts/agents/about-agent-skills>
 - Cursor: rules <https://cursor.com/docs/context/rules>; skills <https://cursor.com/docs/context/skills>; subagents <https://cursor.com/docs/context/subagents>
-- Gemini CLI: context files <https://geminicli.com/docs/cli/gemini-md/>; skills <https://geminicli.com/docs/cli/skills/>; subagents <https://geminicli.com/docs/core/subagents/>
+- Gemini CLI: context files <https://geminicli.com/docs/cli/gemini-md/>; skills <https://geminicli.com/docs/cli/skills/>; subagents <https://geminicli.com/docs/core/subagents/>; models <https://geminicli.com/docs/cli/model/>
+- Claude Code: memory and `AGENTS.md` fallback <https://code.claude.com/docs/en/memory>; subagents <https://code.claude.com/docs/en/sub-agents>; model aliases <https://code.claude.com/docs/en/model-config>
+- Qwen Code: memory and context <https://qwenlm.github.io/qwen-code-docs/en/users/features/memory/>; subagents <https://qwenlm.github.io/qwen-code-docs/en/users/features/sub-agents/>; settings <https://qwenlm.github.io/qwen-code-docs/en/users/configuration/settings/>; DashScope for Claude Code <https://www.alibabacloud.com/help/en/model-studio/claude-code>
+- Kimi: Kimi Code CLI agents <https://moonshotai.github.io/kimi-code/en/customization/agents>; migration <https://moonshotai.github.io/kimi-code/en/guides/migration>; models <https://platform.kimi.ai/docs/models.md>; Claude Code endpoint <https://platform.kimi.ai/docs/guide/claude-code-kimi.md>
+- Cross-vendor: AGENTS.md <https://agents.md>; A2A <https://a2a-protocol.org/latest/specification/>; MCP memory server <https://github.com/modelcontextprotocol/servers/tree/main/src/memory>
+- Agent-writing guidance: Anthropic, Building effective agents <https://www.anthropic.com/engineering/building-effective-agents>; Effective context engineering <https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents>; Claude Code best practices <https://code.claude.com/docs/en/best-practices>

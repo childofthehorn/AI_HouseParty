@@ -1,0 +1,146 @@
+# Model tiers and elevation policy for the agent set. Read by scripts/memctl.py
+# and scripts/export-agents.py. Change it in a PR: it decides what the house
+# spends, so it is Kitchen (agents/).
+#
+# Work starts at the cheapest tier its class and room allow and is elevated only
+# on evidence (see MEMORY-SYSTEM.md, "Elevation"). Model names go stale; the
+# `verified` date says when each runtime's names were last checked against its
+# own docs. Anything marked "verify" was not confirmed against an official page.
+
+version = 1
+
+[tiers.T0]
+name = "scout"
+cost = 1
+use = "search, summarise, classify, triage, mechanical edits, lint and format fixes, log reading"
+
+[tiers.T1]
+name = "builder"
+cost = 5
+use = "implement, test, review a bounded change, refactor inside one module"
+
+[tiers.T2]
+name = "architect"
+cost = 25
+use = "design decisions, cross-module or cross-runtime plans, security, Kitchen and Safe-room review, resolving disagreement"
+
+# Work class -> lowest tier that may start it.
+[classes]
+search = "T0"
+summarise = "T0"
+triage = "T0"
+mechanical = "T0"
+implement = "T1"
+test = "T1"
+review = "T1"
+design = "T2"
+security = "T2"
+arbitrate = "T2"
+
+# Room -> floor for anything that decides or approves. A cheaper tier may still
+# draft or implement inside a room once a higher tier has set the plan.
+[rooms]
+living-room = "T0"
+garage = "T0"
+driveway = "T0"
+kitchen = "T1"
+safe-room = "T2"
+
+[elevation]
+# Elevations allowed on one ticket before a human decides. Lowering is free.
+max_per_ticket = 2
+# Elevate only when one of these is true, and write which one in the reason.
+triggers = [
+  "verify-failed-twice: the tier's own checks failed twice on the same step",
+  "design-choice: more than one defensible approach and the cost of a wrong pick is high",
+  "cross-boundary: the change spans modules, runtimes or a wire contract",
+  "safety: Kitchen or Safe-room path, secrets, money, auth, or a destructive action",
+  "conflict: two agents returned results that disagree",
+]
+# After a higher tier decides, hand the written plan to a lower tier to execute.
+plan-high-execute-low = true
+
+# Runtime -> model per tier. Claude Code takes these aliases in a subagent's
+# `model:` field and in the Agent tool's `model` parameter (aliases drift as models
+# ship; pin full IDs where you need reproducible tiers). An empty name means no
+# official name was confirmed: set it before routing work there.
+[runtimes.claude]
+verified = "2026-12-20"   # code.claude.com/docs/en/model-config
+T0 = "haiku"
+T1 = "sonnet"
+T2 = "opus"
+
+[runtimes.gemini]
+verified = "2026-12-20"   # geminicli.com/docs/cli/model; no Flash-Lite ID is documented
+T0 = "gemini-3-flash-preview"
+T1 = "gemini-3-flash-preview"
+T2 = "gemini-3-pro-preview"
+
+[runtimes.codex]
+verified = "unverified"   # no model names confirmed; set in ~/.codex/config.toml too
+T0 = ""
+T1 = ""
+T2 = ""
+
+[runtimes.qwen]
+verified = "2026-12-20"   # Alibaba Cloud Model Studio, Claude Code page (Token Plan mapping)
+T0 = "qwen3.6-flash"
+T1 = "qwen3.8-flash"
+T2 = "qwen4-max"          # coding-tuned alternative for T1: qwen3-coder-plus
+
+[runtimes.kimi]
+verified = "2026-12-20"   # platform.kimi.ai/docs/models; no cheaper Kimi tier is published
+T0 = "kimi-k3"
+T1 = "kimi-k3"
+T2 = "kimi-k3.1-pro"
+
+# Extra memory scopes an agent reads besides its own (team lessons it must hold
+# delegates to).
+[memory.reads]
+host-agent = ["stacy-agent"]
+eng-manager-agent = ["stacy-agent"]
+
+# Default tier per agent: where its own work starts. Orchestrators and directors
+# run higher because a wrong routing or priority call costs more than the tokens.
+[agents]
+host-agent = "T2"
+eng-manager-agent = "T2"
+principal-eng-agent = "T2"
+dir-eng-agent = "T2"
+dir-design-agent = "T2"
+dir-product-agent = "T2"
+career-eng-agent = "T2"
+stacy-agent = "T1"
+market-research-agent = "T1"
+user-researcher-agent = "T1"
+customer-product-agent = "T1"
+backend-product-agent = "T1"
+mobile-product-agent = "T1"
+mobile-design-agent = "T1"
+web-design-agent = "T1"
+accessibility-agent = "T1"
+android-agent = "T1"
+kmp-agent = "T1"
+cmp-agent = "T1"
+kotlin-agent = "T1"
+kotlin-springboot-agent = "T1"
+java-spring-agent = "T1"
+swift-agent = "T1"
+ios-agent = "T1"
+golang-agent = "T1"
+frontend-web-agent = "T1"
+javascript-web-agent = "T1"
+javascript-runtime-agent = "T1"
+react-web-agent = "T1"
+gradle-agent = "T1"
+aws-agent = "T1"
+gcp-agent = "T1"
+google-api-agent = "T1"
+kubernetes-agent = "T1"
+terraform-agent = "T1"
+docker-agent = "T1"
+airflow-agent = "T1"
+airtable-agent = "T1"
+googleanalytics-agent = "T1"
+snowflake-insights-agent = "T1"
+snowflake-data-agent = "T1"
