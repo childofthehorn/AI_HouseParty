@@ -20,6 +20,7 @@ class Base(unittest.TestCase):
         self.tmp = pathlib.Path(tempfile.mkdtemp())
         (self.tmp / "agents").mkdir()
         shutil.copy(REAL / "agents" / "tiers.toml", self.tmp / "agents" / "tiers.toml")
+        shutil.copy(REAL / "agents" / "models.toml", self.tmp / "agents" / "models.toml")
         self._root = memctl.ROOT
         memctl.ROOT = self.tmp
         self.addCleanup(lambda: setattr(memctl, "ROOT", self._root))
@@ -420,6 +421,98 @@ class Cost(Base):
         for rt, r in pol["runtimes"].items():
             self.assertIn(r.get("pin", "model"), ("model", "session", "none"), rt)
         self.assertEqual(pol["runtimes"]["antigravity"]["pin"], "none")
+
+
+class Models(Base):
+    def pick(self, *argv):
+        import json
+        return json.loads(self.ok("model", "pick", *argv, "--json"))
+
+    def test_constraint_sets_effort_and_prefers_by_its_rule(self):
+        self.assertEqual(self.pick("--runtime", "claude", "--class", "search")["effort"], "medium")
+        r = self.pick("--runtime", "claude", "--class", "search", "--constraint", "cost")
+        self.assertEqual((r["model"], r["effort"], r["tier"]), ("claude-haiku-5-5", "low", "T0"))
+        self.assertEqual(self.pick("--runtime", "claude", "--class", "implement", "--constraint", "quality")["effort"], "high")
+        self.assertEqual(self.pick("--runtime", "claude", "--class", "design", "--constraint", "quality")["model"], "claude-fable-5-1")
+        self.assertEqual(self.pick("--runtime", "claude", "--class", "design", "--constraint", "cost")["model"], "claude-opus-5-5")
+
+    def test_floors_beat_the_constraint_and_light_mode(self):
+        self.assertEqual(self.pick("--runtime", "claude", "--class", "security", "--constraint", "cost")["effort"], "high")
+        self.assertEqual(self.pick("--runtime", "claude", "--class", "implement", "--room", "safe-room", "--effort", "low")["effort"], "high")
+        self.assertEqual(self.pick("--runtime", "claude", "--class", "implement", "--room", "kitchen", "--constraint", "cost")["effort"], "medium")
+        self.ok("mode", "light")
+        self.assertEqual(self.pick("--runtime", "claude", "--class", "implement", "--constraint", "quality")["effort"], "medium")
+        self.assertEqual(self.pick("--runtime", "claude", "--class", "design", "--constraint", "quality")["effort"], "high")
+        self.assertEqual(self.pick("--runtime", "claude", "--class", "design", "--effort", "max")["effort"], "max")
+        self.assertEqual(self.pick("--runtime", "claude", "--class", "search")["effort"], "low")
+
+    def test_effort_is_clamped_to_what_the_model_supports(self):
+        r = self.pick("--runtime", "gemini", "--class", "implement", "--effort", "medium")
+        self.assertEqual((r["effort"], r["native"]), ("low", "thinking_level=low"))
+        self.assertTrue(any("supports" in n for n in r["notes"]))
+
+    def test_need_filters_on_tags_and_a_higher_tier_is_flagged_as_an_elevation(self):
+        self.assertEqual(self.pick("--runtime", "gemini", "--class", "design", "--need", "multimodal")["model"], "gemini-3-pro-preview")
+        self.assertIn("no model on claude", self.bad("model", "pick", "--runtime", "claude", "--class", "search", "--need", "nope"))
+        self.ok("model", "add", "--id", "q-vision", "--runtime", "qwen", "--tiers", "T2", "--tags", "vision")
+        r = self.pick("--runtime", "qwen", "--class", "implement", "--need", "vision")
+        self.assertEqual((r["model"], r["tier"], r["raised"]), ("q-vision", "T2", True))
+        tid = self.new_ticket()
+        self.assertIn("elevation", self.bad("packet", tid, "--to", "qwen", "--need", "vision"))
+
+    def test_user_models_override_disable_and_load_from_an_env_path(self):
+        self.ok("model", "add", "--id", "mine", "--runtime", "qwen", "--tiers", "T1", "--tags", "coding,fast", "--cost", "0.5",
+                "--efforts", "low,high", "--directive", "Prefer small diffs.")
+        self.assertIn("mine", self.ok("model", "list", "--runtime", "qwen"))
+        r = self.pick("--runtime", "qwen", "--class", "implement", "--constraint", "cost")
+        self.assertEqual(r["model"], "mine")
+        self.assertIn("Prefer small diffs.", r["directive"])
+        self.ok("model", "remove", "qwen3.8-flash")
+        self.assertIn("(disabled)", self.ok("model", "list", "--runtime", "qwen"))
+        self.ok("model", "remove", "mine")
+        self.assertNotIn("mine", self.ok("model", "list", "--runtime", "qwen"))
+        self.assertNotEqual(self.pick("--runtime", "qwen", "--class", "implement")["model"], "qwen3.8-flash")
+        alt = self.tmp / "elsewhere.toml"
+        alt.write_text('[models."env-model"]\nruntime = "kimi"\ntiers = ["T0"]\ncost = 0.1\n')
+        os.environ["MEMCTL_MODELS"] = str(alt)
+        self.addCleanup(os.environ.pop, "MEMCTL_MODELS", None)
+        self.assertEqual(self.pick("--runtime", "kimi", "--class", "search", "--constraint", "cost")["model"], "env-model")
+
+    def test_bad_input_is_refused(self):
+        self.assertIn("unknown runtime", self.bad("model", "add", "--id", "x", "--runtime", "nope", "--tiers", "T1"))
+        self.assertIn("unknown tier", self.bad("model", "add", "--id", "x", "--runtime", "qwen", "--tiers", "T9"))
+        self.assertIn("unknown effort", self.bad("model", "add", "--id", "x", "--runtime", "qwen", "--tiers", "T1", "--efforts", "turbo"))
+        self.assertIn("--cost", self.bad("model", "add", "--id", "x", "--runtime", "qwen", "--tiers", "T1", "--cost", "0"))
+        self.assertIn("model ids", self.bad("model", "add", "--id", "a b", "--runtime", "qwen", "--tiers", "T1"))
+        self.assertIn("unknown constraint", self.bad("model", "pick", "--runtime", "claude", "--constraint", "vibes"))
+        self.assertIn("unknown effort", self.bad("model", "pick", "--runtime", "claude", "--effort", "turbo"))
+        self.assertIn("no model", self.bad("model", "remove", "ghost"))
+
+    def test_packet_carries_effort_and_directive_and_ingest_scales_cost_by_effort(self):
+        tid = self.new_ticket("--class", "review")
+        out = self.ok("packet", tid, "--to", "claude", "--effort", "high")
+        self.assertIn("Effort **high**", out)
+        self.assertIn("Findings first, ranked", out)
+        self.assertIn("effort: high", out)
+        base = self.ok("cost", "log", "--runtime", "claude", "--tier", "T1", "--tokens-in", "1000")
+        high = self.ok("cost", "log", "--runtime", "claude", "--tier", "T1", "--tokens-in", "1000", "--effort", "max")
+        self.assertIn("logged 5 units", base)
+        self.assertIn("logged 20 units", high)
+
+    def test_lint_rejects_a_bad_catalog(self):
+        (self.tmp / ".claude" / "agent-memory").mkdir(parents=True)
+        f = self.tmp / "agents" / "models.toml"
+        f.write_text(f.read_text().replace('prefer = "best"', 'prefer = "bestest"').replace('tiers = ["T0"]\ntags = ["fast", "cheap", "triage"', 'tiers = ["T7"]\ntags = ["fast", "cheap", "triage"', 1))
+        code, out, _ = self.run_cli("lint")
+        self.assertEqual(code, 1)
+        self.assertIn("prefer must be", out)
+        self.assertIn("unknown tier 'T7'", out)
+
+    def test_every_shipped_model_matches_the_policy(self):
+        pol = memctl.tomllib.loads((REAL / "agents" / "tiers.toml").read_text())
+        cat = memctl.tomllib.loads((REAL / "agents" / "models.toml").read_text())
+        names = {n for r in pol["runtimes"].values() for n in r.values() if isinstance(n, str) and n.startswith(("gemini", "qwen", "kimi"))}
+        self.assertLessEqual(names, set(cat["models"]), "tiers.toml names a model the catalog lacks")
 
 
 if __name__ == "__main__":

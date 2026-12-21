@@ -85,6 +85,7 @@ auto_light_at = 0.8
 ignore_agent_defaults = true
 max_elevations = 1
 elevation_triggers = ["safety"]
+max_effort = "medium"   # effort ceiling in light mode; class and room floors still win
 recall_budget = 4000
 packet_budget = 3000
 # Refuse to dispatch work to a runtime whose delegate would run above the ticket's

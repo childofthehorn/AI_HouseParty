@@ -238,6 +238,43 @@ Rules:
   because nothing confirms it can set a model per delegate. Fill it in from its docs, then
   set `pin = "model"`.
 
+### Models, effort and directives
+
+`agents/models.toml` is the catalog: each model's runtime, the tiers it can serve, `tags`
+(what it is for), a relative `cost`, a `rank` within its tier, the effort levels it
+supports and an optional `directive`. It also holds the effort ladder
+(`low < medium < high < max`, each with a cost multiplier and a directive), the
+constraints, the effort floors and one directive per work class. The base set is the best
+available as of its header date; the numbers and tags are editorial, so change them.
+
+```bash
+scripts/memctl.py model list --runtime qwen
+scripts/memctl.py model pick --runtime claude --class design --constraint quality   # or --ticket T-...
+scripts/memctl.py model add --id my-model --runtime qwen --tiers T1 --tags coding --cost 0.8
+scripts/memctl.py model remove qwen3.8-flash          # disables a shipped model; deletes your own
+```
+
+- **Yours, not the repo's:** `model add` and `remove` write `agents/models.local.toml`
+  (git-ignored; or point `MEMCTL_MODELS` at a file). A local `[models."<id>"]` replaces the
+  base entry with the same id; local effort, constraint, floor and directive keys replace
+  the base keys of the same name. Models named in `tiers.toml` and not listed are added
+  with default qualifiers.
+- **Constraint** is what you want to optimise: `cost` (low effort, cheapest model), `speed`
+  (low effort, models tagged `fast`), `balanced` (medium, cheapest; the default), `quality`
+  (high, best-ranked in the tier). Light mode makes `cost` the default and caps effort at
+  `cost.light.max_effort` unless you pass `--effort`.
+- **Floors win.** `design`, `security` and `arbitrate` work is never below `high`; Kitchen is
+  never below `medium` and Safe-room never below `high`, whatever the constraint or mode.
+- **A constraint never changes the tier.** The tier comes from class, room and elevation; the
+  constraint picks the model and effort inside it. `--need <tag>` filters models by tag; if
+  only a higher tier has one, the pick says so and `packet` refuses until the ticket is
+  elevated with a trigger.
+- **Effort is clamped** to what the model supports (Gemini offers `low` and `high`), with a
+  note. `effort_map` shows the native setting where one is known.
+- **Directives** (effort text + class text + model text) go into the packet, so a delegate
+  on any runtime gets the same instructions. Delegates report `effort` in the result; the
+  ledger scales a call's units by the effort multiplier.
+
 Model names go stale. `tiers.toml` records a `verified` date per runtime; an empty
 name (Codex today) means no official name was confirmed and must be set before
 routing there. `scripts/export-agents.py --apply-tiers` writes each agent's tier
@@ -269,6 +306,7 @@ scripts/memctl.py recall --agent <name> --runtime <runtime> --query "words"
 scripts/memctl.py lint
 scripts/memctl.py tier --agent <name> --class implement --room kitchen --runtime gemini
 scripts/memctl.py mode light|normal|auto
+scripts/memctl.py model list|pick|add|remove ...
 scripts/memctl.py cost log|report|audit ...
 scripts/memctl.py ticket new|list|show|claim|renew|release|block|done|cancel|handoff|elevate|lower ...
 scripts/memctl.py packet T-... --to gemini:swift-agent > packet.md

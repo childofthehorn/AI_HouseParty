@@ -115,6 +115,18 @@ scripts/memctl.py ticket elevate T-... --to T2 --reason "verify-failed-twice: ./
 Two per ticket, then a human decides. After the higher tier writes the plan, drop back with
 `ticket lower` and let a cheaper tier execute it. "It feels hard" is not a trigger.
 
+### Models, effort and constraints
+
+```bash
+scripts/memctl.py model pick --runtime <runtime> --ticket T-... --constraint cost|speed|balanced|quality [--effort low|medium|high|max] [--need <tag>]
+```
+
+prints the model, effort level and directive for the work. The constraint picks the model and
+effort inside the ticket's tier; it never raises the tier. Class and room floors keep
+`design`, `security`, `arbitrate`, Kitchen and Safe-room work at a sensible effort. Users add or
+disable models with `model add|remove` (written to the git-ignored `agents/models.local.toml`).
+`packet` includes the directive; return the effort you ran at.
+
 ### Cost: light mode, ledger, leaks
 
 ```bash

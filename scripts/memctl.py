@@ -15,6 +15,8 @@ Tiers and elevation policy are in agents/tiers.toml. See MEMORY-SYSTEM.md.
     memctl.py packet T-... --to gemini > packet.md       # portable, self-contained
     memctl.py ingest result.md                           # result packet back in
     memctl.py tier --agent host-agent --runtime claude   # which model for this work
+    memctl.py model pick --runtime gemini --class search --constraint cost   # model, effort, directive
+    memctl.py model add --id my-model --runtime qwen --tiers T1 --tags coding --cost 0.8
     memctl.py mode light                                 # force the cheap path (or: normal, auto)
     memctl.py cost log --runtime gemini --tier T0 --ticket T-... --model <id> --tokens-in N --tokens-out N
     memctl.py cost report --by tier                      # spend, share, savings vs all-T2
@@ -255,16 +257,16 @@ def model_tier(pol, rt, model, asked):
     return (max(hits, key=tier_rank), True) if hits else ("T2", False)
 
 
-def call_units(pol, tier, tin=0, tout=0, units=None):
+def call_units(pol, tier, tin=0, tout=0, units=None, effort_cost=1.0):
     cfg, _, _ = cost_cfg(pol)
     if units is not None:
         return round(units, 2)
     unit = cfg.get("unit_tokens", 1000)
     toks = tin + cfg.get("out_weight", 4) * tout if (tin or tout) else cfg.get("default_call_ktokens", 4) * 1000
-    return round(pol["tiers"][tier]["cost"] * toks / unit, 2)
+    return round(pol["tiers"][tier]["cost"] * toks / unit * effort_cost, 2)
 
 
-def log_cost(pol, ticket, rt, tier, agent="", model="", tin=0, tout=0, units=None):
+def log_cost(pol, ticket, rt, tier, agent="", model="", tin=0, tout=0, units=None, effort=""):
     """Append one row; the tier it is billed at is the highest of asked, pinned and what the model says."""
     flags, billed = [], tier
     eff = pin_tier(pol, rt, tier)
@@ -279,7 +281,8 @@ def log_cost(pol, ticket, rt, tier, agent="", model="", tin=0, tout=0, units=Non
             flags.append("model-above-tier")
             billed = mt
     row = {"ts": iso(now()), "ticket": ticket, "agent": agent, "runtime": rt, "tier": tier, "billed": billed,
-           "model": model, "tin": tin, "tout": tout, "units": call_units(pol, billed, tin, tout, units), "flags": flags}
+           "model": model, "effort": effort, "tin": tin, "tout": tout, "flags": flags,
+           "units": call_units(pol, billed, tin, tout, units, load_catalog(pol)["effort"].get(effort, {}).get("cost", 1.0) if effort else 1.0)}
     f = ledger_path()
     f.parent.mkdir(parents=True, exist_ok=True)
     with f.open("a") as fh:
@@ -338,7 +341,9 @@ def cmd_cost_log(a):
         check_id(a.ticket)
     if min(a.tokens_in, a.tokens_out) < 0 or (a.units is not None and a.units < 0):
         raise Fail("token and unit counts cannot be negative")
-    r = log_cost(pol, a.ticket or "", a.runtime, a.tier, a.agent or "", a.model or "", a.tokens_in, a.tokens_out, a.units)
+    if a.effort and a.effort not in effort_ladder(load_catalog(pol)):
+        raise Fail(f"unknown effort {a.effort!r}")
+    r = log_cost(pol, a.ticket or "", a.runtime, a.tier, a.agent or "", a.model or "", a.tokens_in, a.tokens_out, a.units, a.effort or "")
     extra = f" [{', '.join(r['flags'])}]" if r["flags"] else ""
     print(f"logged {r['units']:g} units at {r['billed']}{extra}")
 
@@ -425,6 +430,249 @@ def cmd_cost_audit(a):
               "(then `scripts/export-agents.py --check` needs the same flag)")
     print(f"{len(problems)} agent files can run above their tier" + (f" ({', '.join(f'{k} {v}' for k, v in by_rt.items())})" if by_rt else ""))
     return 1 if problems else 0
+
+
+# --- model catalog: qualifiers, effort levels, directives -------------------
+# agents/models.toml is the shipped base; agents/models.local.toml (or $MEMCTL_MODELS) is the
+# user's, merged over it by key. Models named in tiers.toml but not listed are added too.
+
+PREFER = ("cheapest", "fastest", "best")
+
+
+def catalog_files():
+    base = ROOT / "agents" / "models.toml"
+    local = pathlib.Path(os.environ["MEMCTL_MODELS"]) if os.environ.get("MEMCTL_MODELS") else ROOT / "agents" / "models.local.toml"
+    return base, local
+
+
+def load_catalog(pol):
+    """The merged catalog: effort ladder, constraints, floors, directives and models by id."""
+    cat = {"effort": {}, "constraints": {}, "floors": {"classes": {}, "rooms": {}}, "directives": {}, "models": {}}
+    for f in catalog_files():
+        if not f.exists():
+            continue
+        try:
+            d = tomllib.loads(f.read_text())
+        except tomllib.TOMLDecodeError as e:
+            raise Fail(f"{f.relative_to(ROOT) if f.is_relative_to(ROOT) else f}: {e}") from None
+        for k in ("effort", "constraints", "directives", "models"):
+            cat[k].update(d.get(k, {}))
+        for k in ("classes", "rooms"):
+            cat["floors"][k].update(d.get("floors", {}).get(k, {}))
+    for rt, names in pol.get("runtimes", {}).items():
+        for t in pol["tiers"]:
+            n = names.get(t)
+            if not n:
+                continue
+            m = cat["models"].setdefault(n, {"runtime": rt, "tiers": []})
+            if m.get("runtime") == rt and not m.get("disabled"):
+                m["tiers"] = sorted({*m.get("tiers", []), t})
+    return cat
+
+
+def effort_ladder(cat):
+    return list(cat["effort"]) or ["low", "medium", "high", "max"]
+
+
+def effort_rank(cat, e):
+    return effort_ladder(cat).index(e)
+
+
+def pick_model(pol, rt, tier, klass=None, room=None, effort=None, constraint=None, need=(), light=None):
+    """Choose a model on a runtime for work that must run at `tier`, and an effort level for it.
+
+    Tier is an input (only elevation changes it). A model that can serve the tier and has every
+    needed tag is chosen by the constraint's preference; if none can, the next tier up that
+    has one is returned with raised=True, which is an elevation and needs a trigger."""
+    cat = load_catalog(pol)
+    if rt not in runtimes(pol):
+        raise Fail(f"unknown runtime {rt!r}")
+    light = is_light(pol) if light is None else light
+    ladder = effort_ladder(cat)
+    cname = constraint or ("cost" if light else "balanced")
+    if cname not in cat["constraints"]:
+        raise Fail(f"unknown constraint {cname!r}; one of {', '.join(cat['constraints']) or '(none defined)'}")
+    cons = cat["constraints"][cname]
+    notes = []
+
+    def serve(m, t):
+        ok = [x for x in m.get("tiers", []) if tier_rank(x) >= tier_rank(t)]
+        return min(ok, key=tier_rank) if ok else None
+
+    pool = {i: m for i, m in cat["models"].items() if m.get("runtime") == rt and not m.get("disabled")
+            and all(n in m.get("tags", []) for n in need)}
+    chosen = None
+    for t in sorted(pol["tiers"], key=tier_rank):
+        if tier_rank(t) < tier_rank(tier):
+            continue
+        cands = [(i, m) for i, m in pool.items() if serve(m, t) == t]
+        if cands:
+            pref = cons.get("prefer", "cheapest")
+            keys = {"cheapest": lambda im: (im[1].get("cost", 1.0), -im[1].get("rank", 0)),
+                    "fastest": lambda im: ("fast" not in im[1].get("tags", []), im[1].get("cost", 1.0)),
+                    "best": lambda im: (-im[1].get("rank", 0), im[1].get("cost", 1.0))}
+            chosen = (min(cands, key=keys.get(pref, keys["cheapest"])), t)
+            break
+    if not chosen:
+        raise Fail(f"no model on {rt} serves {tier} or above" + (f" with tags {', '.join(need)}" if need else "") + "; add one with `memctl.py model add`")
+    (mid, m), at = chosen
+    raised = at != tier
+    if raised:
+        notes.append(f"nothing on {rt} serves {tier} with those needs; {mid} is {at}: that is an elevation, name a trigger")
+    # effort: constraint default or explicit; light caps it; floors win over both
+    want = effort or cons.get("effort", "medium")
+    if want not in ladder:
+        raise Fail(f"unknown effort {want!r}; one of {', '.join(ladder)}")
+    if light and not effort:
+        cap = cost_cfg(pol)[2].get("max_effort", "medium")
+        if cap in ladder and effort_rank(cat, want) > effort_rank(cat, cap):
+            want = cap
+    floors = [cat["floors"]["classes"].get(klass), cat["floors"]["rooms"].get(room)]
+    floor = max((f for f in floors if f in ladder), key=lambda f: effort_rank(cat, f), default=None)
+    if floor and effort_rank(cat, want) < effort_rank(cat, floor):
+        notes.append(f"effort raised to {floor}: floor for {klass if cat['floors']['classes'].get(klass) == floor else room}")
+        want = floor
+    sup = [e for e in ladder if e in m.get("efforts", ladder)] or ladder
+    got = max((e for e in sup if effort_rank(cat, e) <= effort_rank(cat, want)), key=lambda e: effort_rank(cat, e), default=sup[0])
+    if got != want:
+        notes.append(f"{mid} supports {', '.join(sup)}; effort {want} -> {got}")
+    eff_cost = cat["effort"].get(got, {}).get("cost", 1.0)
+    parts = [cat["effort"].get(got, {}).get("directive"), cat["directives"].get(klass), m.get("directive")]
+    return {"runtime": rt, "model": mid, "tier": at, "asked_tier": tier, "raised": raised, "constraint": cname,
+            "effort": got, "native": m.get("effort_map", {}).get(got, ""), "cost": round(m.get("cost", 1.0) * eff_cost, 2),
+            "directive": " ".join(x.strip() for x in parts if x), "notes": notes, "tags": m.get("tags", [])}
+
+
+def cmd_model_list(a):
+    pol = policy()
+    cat = load_catalog(pol)
+    rows = [(m.get("runtime", "?"), i, m) for i, m in cat["models"].items() if not a.runtime or m.get("runtime") == a.runtime]
+    if a.json:
+        print(json.dumps({i: m for _, i, m in rows}, indent=2))
+        return
+    for rt, i, m in sorted(rows, key=lambda r: (r[0], min(r[2].get("tiers", ["T9"]), key=lambda t: int(t[1:])), r[1])):
+        off = " (disabled)" if m.get("disabled") else ""
+        print(f"{rt:<11} {i:<26} {'/'.join(m.get('tiers', [])):<8} x{m.get('cost', 1.0):<4g} {','.join(m.get('tags', []))}{off}")
+    print(f"effort ladder: {' < '.join(effort_ladder(cat))}; constraints: {', '.join(cat['constraints'])}")
+
+
+def cmd_model_pick(a):
+    pol = policy()
+    room, klass, tier = a.room, a.klass, a.tier
+    if a.ticket:
+        tm, _ = load(a.ticket)
+        room, klass, tier = room or tm["room"], klass or tm.get("class"), tier or tm["tier"]
+    tier = tier or resolve_tier(pol, room=room, klass=klass, light=is_light(pol))
+    r = pick_model(pol, a.runtime, check_tier(pol, tier), klass, room, a.effort, a.constraint,
+                   [n for n in (a.need or "").split(",") if n])
+    if a.json:
+        print(json.dumps(r, indent=2))
+        return
+    eff = f"{r['effort']}" + (f" ({r['native']})" if r["native"] else "")
+    print(f"{r['runtime']}:{r['model']}  {r['tier']}  effort {eff}  ~x{r['cost']:g}  [{r['constraint']}, {current_mode(pol)[0]} mode]")
+    if r["directive"]:
+        print(f"directive: {r['directive']}")
+    for n in r["notes"]:
+        print(f"note: {n}", file=sys.stderr)
+
+
+def local_catalog_edit(edit):
+    """Rewrite agents/models.local.toml from its parsed form; it is small and hand-editable."""
+    f = catalog_files()[1]
+    cur = tomllib.loads(f.read_text()) if f.exists() else {}
+    edit(cur)
+    lines = ["# Your model catalog overrides; merged over agents/models.toml. Safe to edit by hand.", ""]
+
+    def val(v):
+        if isinstance(v, bool):
+            return "true" if v else "false"
+        if isinstance(v, (int, float)):
+            return repr(v)
+        if isinstance(v, list):
+            return "[" + ", ".join(val(x) for x in v) + "]"
+        if isinstance(v, dict):
+            return "{ " + ", ".join(f"{k} = {val(x)}" for k, x in v.items()) + " }"
+        return json.dumps(str(v))
+    for mid, m in cur.get("models", {}).items():
+        lines.append(f"[models.{json.dumps(mid)}]")
+        lines += [f"{k} = {val(v)}" for k, v in m.items()] + [""]
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("\n".join(lines))
+    return f
+
+
+def cmd_model_add(a):
+    pol = policy()
+    if a.runtime not in runtimes(pol):
+        raise Fail(f"unknown runtime {a.runtime!r}; one of {', '.join(runtimes(pol))}")
+    if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._:/-]*$", a.id):
+        raise Fail("model ids are letters, digits and . _ : / -")
+    tiers = [t for t in a.tiers.split(",") if t]
+    for t in tiers:
+        check_tier(pol, t)
+    ladder = effort_ladder(load_catalog(pol))
+    efforts = [e for e in (a.efforts or "").split(",") if e]
+    for e in efforts:
+        if e not in ladder:
+            raise Fail(f"unknown effort {e!r}; one of {', '.join(ladder)}")
+    if a.cost <= 0:
+        raise Fail("--cost must be above 0")
+    entry = {"runtime": a.runtime, "tiers": tiers, "tags": [t for t in (a.tags or "").split(",") if t], "cost": a.cost, "rank": a.rank}
+    if efforts:
+        entry["efforts"] = efforts
+    if a.directive:
+        check_secret(a.directive, "directive")
+        entry["directive"] = a.directive
+
+    def edit(cur):
+        cur.setdefault("models", {})[a.id] = entry
+    f = local_catalog_edit(edit)
+    print(f"wrote {a.id} to {f.relative_to(ROOT) if f.is_relative_to(ROOT) else f}")
+
+
+def cmd_model_remove(a):
+    cat = load_catalog(policy())
+    base = tomllib.loads(catalog_files()[0].read_text()) if catalog_files()[0].exists() else {}
+    if a.id not in cat["models"]:
+        raise Fail(f"no model {a.id!r}")
+
+    def edit(cur):
+        if a.id in base.get("models", {}) or not a.id in cur.get("models", {}):
+            cur.setdefault("models", {})[a.id] = {"runtime": cat["models"][a.id].get("runtime"), "disabled": True}
+        else:
+            del cur["models"][a.id]
+    local_catalog_edit(edit)
+    print(f"{a.id} {'disabled' if a.id in base.get('models', {}) else 'removed'}")
+
+
+def lint_catalog(pol, errs):
+    try:
+        cat = load_catalog(pol)
+    except Fail as e:
+        errs.append(str(e))
+        return
+    ladder = effort_ladder(cat)
+    for n, c in cat["constraints"].items():
+        if c.get("effort", "medium") not in ladder:
+            errs.append(f"models.toml: constraint {n} has unknown effort")
+        if c.get("prefer", "cheapest") not in PREFER:
+            errs.append(f"models.toml: constraint {n} prefer must be one of {', '.join(PREFER)}")
+    for kind in ("classes", "rooms"):
+        for k, e in cat["floors"][kind].items():
+            if e not in ladder:
+                errs.append(f"models.toml: floor {kind}.{k} has unknown effort {e!r}")
+    for k in cat["floors"]["classes"]:
+        if k not in pol["classes"]:
+            errs.append(f"models.toml: floor for unknown class {k!r}")
+    for i, m in cat["models"].items():
+        if m.get("runtime") not in runtimes(pol):
+            errs.append(f"models.toml: {i} has unknown runtime {m.get('runtime')!r}")
+        if not m.get("tiers") and not m.get("disabled"):
+            errs.append(f"models.toml: {i} serves no tier")
+        errs += [f"models.toml: {i} has unknown tier {t!r}" for t in m.get("tiers", []) if t not in pol["tiers"]]
+        errs += [f"models.toml: {i} has unknown effort {e!r}" for e in m.get("efforts", []) if e not in ladder]
+        if not isinstance(m.get("cost", 1.0), (int, float)) or m.get("cost", 1.0) <= 0:
+            errs.append(f"models.toml: {i} cost must be above 0")
 
 
 # --- durable memory ---------------------------------------------------------
@@ -656,6 +904,9 @@ def cmd_lint(a):
                 errs.append(f"agents/tiers.toml: cost.light trigger {t!r} is not an elevation trigger")
         if any(not isinstance(v, (int, float)) or v < 0 for v in bud.values()):
             errs.append("agents/tiers.toml: cost.budget values must be numbers, 0 or more")
+        lint_catalog(pol, errs)
+        if cost_cfg(pol)[2].get("max_effort", "medium") not in effort_ladder(load_catalog(pol)):
+            errs.append("agents/tiers.toml: cost.light max_effort is not on the effort ladder")
         leaky = audit_agents(pol)
         if leaky:
             warns.append(f"{len(leaky)} exported agent files can run above their tier; run `memctl.py cost audit`")
@@ -971,6 +1222,13 @@ def cmd_packet(a):
     mode = current_mode(pol)[0]
     if a.budget is None:
         a.budget = cost_cfg(pol)[2].get("packet_budget", 3000) if mode == "light" else 8000
+    pk = None
+    try:
+        pk = pick_model(pol, rt, tier, meta.get("class"), meta["room"], a.effort, a.constraint, [n for n in (a.need or "").split(",") if n])
+    except Fail as e:
+        print(f"warn: no model pick ({e}); falling back to the tier's default model", file=sys.stderr)
+    if pk and pk["raised"]:
+        raise Fail(pk["notes"][0] + f"; run `memctl.py ticket elevate {a.id} --to {pk['tier']} ...` first")
     stacks = stacks_for(meta.get("paths", []), [s for s in (a.stack or "").split(",") if s])
     rules = [f"- `{ALWAYS_READ}` (rooms, 'before you say you are done', never-do list)"] + [
         f"- `platform/AGENTS.{s}.md`" for s in stacks
@@ -980,7 +1238,7 @@ def cmd_packet(a):
     pack = recall_text(argparse.Namespace(agent=agent or None, runtime=rt, query=meta["title"] + " " + section(body, "Brief"), budget=a.budget))
     head = {
         "kind": "memctl-packet", "ticket": a.id, "from": a.frm, "to": a.to, "tier": tier,
-        "model": model_for(pol, rt, tier) or "", "mode": mode, "created": iso(now()),
+        "model": (pk["model"] if pk else model_for(pol, rt, tier)) or "", "effort": pk["effort"] if pk else "", "mode": mode, "created": iso(now()),
     }
     text = f"""# Handoff: {meta['title']}
 
@@ -994,7 +1252,7 @@ Ticket `{a.id}` · room `{meta['room']}` · tier `{tier}` ({pol['tiers'][tier]['
 
 Mode is **{mode}**. Run on the model named above and do not switch to a larger one on your own; if
 the work needs more than this tier, stop and return `needs-elevation` with the trigger and evidence.
-{'Light mode: keep it small. Read only what the brief names, skip exploratory searches, and stop at the first passing check.' + chr(10) if mode == 'light' else ''}Report the exact model id you ran on and your token counts in the result so the cost ledger is true.
+{'Light mode: keep it small. Read only what the brief names, skip exploratory searches, and stop at the first passing check.' + chr(10) if mode == 'light' else ''}{('Effort **' + pk['effort'] + '**' + (' (`' + pk['native'] + '`)' if pk['native'] else '') + '. ' + pk['directive'] + chr(10) + chr(10)) if pk and pk['directive'] else ''}Report the exact model id you ran on, the effort you ran at and your token counts in the result so the cost ledger is true.
 
 ## Read before you act
 
@@ -1028,6 +1286,7 @@ ticket: {a.id}
 status: done            # done | blocked | needs-elevation
 by: <agent>@{rt}
 model: <exact model id you ran on>
+effort: <effort level you ran at, if you set one>
 tokens_in: <input tokens, if you know them>
 tokens_out: <output tokens, if you know them>
 ---
@@ -1111,7 +1370,8 @@ def cmd_ingest(a):
         if rt in runtimes(policy()):
             nums = [meta.get(k, 0) for k in ("tokens_in", "tokens_out")]
             nums = [n if isinstance(n, int) and n >= 0 else 0 for n in nums]
-            row = log_cost(policy(), tid, rt, tm["tier"], agent, str(meta.get("model", "") or ""), *nums)
+            row = log_cost(policy(), tid, rt, tm["tier"], agent, str(meta.get("model", "") or ""), *nums,
+                           effort=str(meta.get("effort", "") or "") if str(meta.get("effort", "")) in effort_ladder(load_catalog(policy())) else "")
             flagged = f"; cost {row['units']:g} units" + (f" [{', '.join(row['flags'])}]" if row["flags"] else "")
     print(f"{tid} -> {tm['status']}{flagged}; {len(props)} memory proposal(s) waiting (memctl.py proposals)")
     if status == "needs-elevation":
@@ -1208,6 +1468,37 @@ def build_parser():
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_tier)
 
+    m = sub.add_parser("model", help="model catalog: list, pick by task/effort/constraint, add your own")
+    ms = m.add_subparsers(dest="mcmd", required=True)
+    s = ms.add_parser("list")
+    s.add_argument("--runtime")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_model_list)
+    s = ms.add_parser("pick", help="model, effort and directive for a piece of work")
+    s.add_argument("--runtime", required=True)
+    s.add_argument("--ticket")
+    s.add_argument("--tier", help="default: from the class and room")
+    s.add_argument("--class", dest="klass")
+    s.add_argument("--room")
+    s.add_argument("--effort", help="low|medium|high|max; floors still apply")
+    s.add_argument("--constraint", help="cost|speed|balanced|quality")
+    s.add_argument("--need", help="comma list of model tags the work needs")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_model_pick)
+    s = ms.add_parser("add", help="add or replace a model in agents/models.local.toml")
+    s.add_argument("--id", required=True)
+    s.add_argument("--runtime", required=True)
+    s.add_argument("--tiers", required=True, help="comma list, e.g. T1,T2")
+    s.add_argument("--tags")
+    s.add_argument("--cost", type=float, default=1.0)
+    s.add_argument("--rank", type=int, default=0)
+    s.add_argument("--efforts", help="effort levels it supports (default: all)")
+    s.add_argument("--directive")
+    s.set_defaults(func=cmd_model_add)
+    s = ms.add_parser("remove", help="drop one of your models, or disable a shipped one")
+    s.add_argument("id")
+    s.set_defaults(func=cmd_model_remove)
+
     s = sub.add_parser("mode", help="show or set cost mode: light forces the cheap path")
     s.add_argument("value", nargs="?", choices=("light", "normal", "auto"))
     s.set_defaults(func=cmd_mode)
@@ -1223,6 +1514,7 @@ def build_parser():
     s.add_argument("--tokens-in", type=int, default=0)
     s.add_argument("--tokens-out", type=int, default=0)
     s.add_argument("--units", type=float, help="bill this many units instead of counting tokens")
+    s.add_argument("--effort", help="effort level the call ran at; scales the units by its cost multiplier")
     s.set_defaults(func=cmd_cost_log)
     s = cs.add_parser("report")
     s.add_argument("--by", choices=("tier", "billed", "runtime", "agent", "ticket", "day"), default="billed")
@@ -1301,6 +1593,9 @@ def build_parser():
     s.add_argument("--stack", help="platform files to cite, e.g. kotlin,android")
     s.add_argument("--budget", type=int, help="max chars of memory in the packet (8000; light mode 3000)")
     s.add_argument("--allow-leak", action="store_true", help="accept a runtime that runs above the ticket's tier")
+    s.add_argument("--effort", help="low|medium|high|max, within the class and room floors")
+    s.add_argument("--constraint", help="cost|speed|balanced|quality (default: cost in light mode, else balanced)")
+    s.add_argument("--need", help="comma list of model tags the work needs, e.g. multimodal")
     s.add_argument("--out")
     s.set_defaults(func=cmd_packet)
 

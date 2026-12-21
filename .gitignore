@@ -3,3 +3,6 @@
 _site_src/
 _site/
 __pycache__/
+
+# per-user model catalog overrides (agents/models.toml)
+agents/models.local.toml
