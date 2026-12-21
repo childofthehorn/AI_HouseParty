@@ -207,6 +207,37 @@ Rules:
    T0. Lowering is free but cannot go under the ticket's floor without `--force`.
 4. **Elevation never waives a gate.** A Kitchen ticket still needs its named reviewer.
 
+### Cost: modes, ledger, leaks
+
+`agents/tiers.toml` `[cost]` holds the policy; `memctl.py` enforces it.
+
+- **Light mode** is for when cost is the primary concern. `memctl.py mode light` (or
+  `MEMCTL_MODE=light`, or automatically once spend reaches `auto_light_at` of
+  `daily_units`) drops agent-default tiers, allows one elevation per ticket and only on
+  `safety`, shrinks `recall` (4000 chars) and packets (3000), tells delegates to keep it
+  small, and refuses to dispatch to a runtime that would run the work above its tier
+  (`--allow-leak` overrides). Room and class floors do not move: Kitchen stays T1,
+  Safe-room and `security` stay T2. `mode auto` goes back to following the budget.
+- **Budgets** are `ticket_units` and `daily_units` (0 = no cap). Once spent, `claim` and
+  `elevate` stop until a human passes `--over-budget`.
+- **Ledger** is `.claude/agent-memory-local/cost.jsonl`, machine-local. `ingest` books
+  every returned result from its `by`, `model` and token lines; `cost log` books
+  anything else. Units are relative: tier cost x (input + 4 x output tokens) / 1000,
+  and a call with no counts is billed as 4k tokens. `cost report --by tier|runtime|agent|ticket|day`
+  prints spend, share, flagged calls and the saving versus running the same calls at T2.
+- **Leaks** are cost that rose above the tier you asked for. A runtime whose `pin` is
+  not `model` runs every delegate at `session_tier`, so a T0 task there is billed at
+  that tier (`pin-leak`). A result that reports a bigger model than the tier's is billed
+  at the bigger one (`model-above-tier`; an unrecognised model bills at T2 and is
+  flagged `unknown-model`). Exported Gemini, Qwen and Codex agent files written with
+  `model: inherit` run on the parent's model, which is the largest leak today:
+  `memctl.py cost audit` lists them (`lint` warns), and
+  `scripts/export-agents.py --apply-tiers` pins each to its tier's model. Codex has no
+  confirmed names yet, so it cannot be pinned.
+- **Antigravity CLI** is in `tiers.toml` as `pin = "none"` with no model names, billed at T2,
+  because nothing confirms it can set a model per delegate. Fill it in from its docs, then
+  set `pin = "model"`.
+
 Model names go stale. `tiers.toml` records a `verified` date per runtime; an empty
 name (Codex today) means no official name was confirmed and must be set before
 routing there. `scripts/export-agents.py --apply-tiers` writes each agent's tier
@@ -237,6 +268,8 @@ scripts/memctl.py add --scope shared --type feedback --name <slug> --description
 scripts/memctl.py recall --agent <name> --runtime <runtime> --query "words"
 scripts/memctl.py lint
 scripts/memctl.py tier --agent <name> --class implement --room kitchen --runtime gemini
+scripts/memctl.py mode light|normal|auto
+scripts/memctl.py cost log|report|audit ...
 scripts/memctl.py ticket new|list|show|claim|renew|release|block|done|cancel|handoff|elevate|lower ...
 scripts/memctl.py packet T-... --to gemini:swift-agent > packet.md
 scripts/memctl.py ingest result.md
@@ -246,8 +279,8 @@ python3 -m unittest scripts/test_memctl.py
 
 ## What this does not do
 
-- It does not count tokens or dollars. Tiers are relative; cost caps are the
-  elevation limit and your runtime's own budget flags.
+- It does not read your bill. The ledger holds what dispatchers and delegates report, in
+  relative units, not dollars. Your runtime's own budget flags still apply.
 - It is not a database or a lock service across machines. Two machines need a git
   branch or an agreed owner; the lease is advisory outside one filesystem.
 - It does not replace an MCP memory server. If you want a shared graph store, point

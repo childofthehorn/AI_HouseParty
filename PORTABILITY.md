@@ -135,6 +135,9 @@ print(Runner.run_sync(house["host-agent"], "Review PR 123 against our architectu
 
 Google's docs say Gemini CLI was replaced by Antigravity CLI for unpaid and Google One users
 on 2026-06-18. Which of these files it reads is *unconfirmed*; check its docs before relying on it.
+`agents/tiers.toml` lists it as `pin = "none"` with no model names, so the cost ledger bills its
+delegates at T2 and light mode refuses to send it cheaper work. Confirm whether it can set a model
+per agent or per call, then fill in its names and set `pin = "model"`.
 
 ## What does not carry over
 

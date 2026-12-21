@@ -60,39 +60,90 @@ triggers = [
 # After a higher tier decides, hand the written plan to a lower tier to execute.
 plan-high-execute-low = true
 
-# Runtime -> model per tier. Claude Code takes these aliases in a subagent's
+# Cost control. Units are relative, not dollars: a call is billed at
+# tier cost x (input + out_weight x output tokens) / unit_tokens. Budgets of 0 mean
+# "no cap". Nothing here talks to a billing API; `memctl.py cost log` records what
+# the agent or the dispatcher reports, and `cost report` adds it up.
+[cost]
+out_weight = 4
+unit_tokens = 1000
+# A call with no token counts is billed as this many thousand tokens.
+default_call_ktokens = 4
+# Mode when neither MEMCTL_MODE, `memctl.py mode` nor the budget says otherwise.
+default_mode = "normal"
+
+[cost.budget]
+ticket_units = 0
+daily_units = 0
+# Fraction of daily_units at which mode flips to light by itself. At 100% new
+# claims and elevations stop until a human passes --over-budget.
+auto_light_at = 0.8
+
+# Light mode, for when cost is the primary concern. It never lowers a safety floor:
+# Kitchen stays T1 and Safe-room stays T2, and `security` work stays T2.
+[cost.light]
+ignore_agent_defaults = true
+max_elevations = 1
+elevation_triggers = ["safety"]
+recall_budget = 4000
+packet_budget = 3000
+# Refuse to dispatch work to a runtime whose delegate would run above the ticket's
+# tier (see `pin` below), unless the dispatcher passes --allow-leak.
+refuse_leaks = true
+
+# Runtime -> model per tier. `pin` says whether a delegate's model can be set per
+# call: "model" (the dispatcher or agent file names it), "session" (the delegate runs
+# on whatever the session runs on) or "none" (unconfirmed). Anything but "model"
+# leaks upward: a T0 delegate runs, and is billed, at `session_tier`. Claude Code takes these aliases in a subagent's
 # `model:` field and in the Agent tool's `model` parameter (aliases drift as models
 # ship; pin full IDs where you need reproducible tiers). An empty name means no
 # official name was confirmed: set it before routing work there.
 [runtimes.claude]
+pin = "model"
 verified = "2026-12-20"   # code.claude.com/docs/en/model-config
 T0 = "haiku"
 T1 = "sonnet"
 T2 = "opus"
 
 [runtimes.gemini]
+pin = "model"
 verified = "2026-12-20"   # geminicli.com/docs/cli/model; no Flash-Lite ID is documented
 T0 = "gemini-3-flash-preview"
 T1 = "gemini-3-flash-preview"
 T2 = "gemini-3-pro-preview"
 
 [runtimes.codex]
+pin = "model"
 verified = "unverified"   # no model names confirmed; set in ~/.codex/config.toml too
 T0 = ""
 T1 = ""
 T2 = ""
 
 [runtimes.qwen]
+pin = "model"
 verified = "2026-12-20"   # Alibaba Cloud Model Studio, Claude Code page (Token Plan mapping)
 T0 = "qwen3.6-flash"
 T1 = "qwen3.8-flash"
 T2 = "qwen4-max"          # coding-tuned alternative for T1: qwen3-coder-plus
 
 [runtimes.kimi]
+pin = "session"
+session_tier = "T1"   # kimi-k3 unless ~/.kimi-code/config.toml says otherwise
 verified = "2026-12-20"   # platform.kimi.ai/docs/models; no cheaper Kimi tier is published
 T0 = "kimi-k3"
 T1 = "kimi-k3"
 T2 = "kimi-k3.1-pro"
+
+# Antigravity CLI replaced Gemini CLI for unpaid and Google One users. Its agent files,
+# model field and per-delegate pinning are unconfirmed, so it is treated as unpinned
+# and billed at session_tier until someone checks its docs and fills this in.
+[runtimes.antigravity]
+pin = "none"
+session_tier = "T2"
+verified = "unverified"
+T0 = ""
+T1 = ""
+T2 = ""
 
 # Extra memory scopes an agent reads besides its own (team lessons it must hold
 # delegates to).
