@@ -152,7 +152,7 @@ Cost: work starts on the cheapest tier its class and room allow (`memctl.py tier
 `host-agent` and `eng-manager-agent` pass that tier's model when they launch a
 delegate, and a ticket is elevated only on a named trigger with evidence (two per
 ticket, then you decide). `tiers.toml` is not read by Claude Code itself; the
-orchestrators and `scripts/export-agents.py --apply-tiers` apply it.
+orchestrators and `scripts/export-agents.py` (`[export] apply_tiers`) apply it.
 
 ## Install
 

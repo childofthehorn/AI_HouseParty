@@ -230,10 +230,10 @@ Rules:
   that tier (`pin-leak`). A result that reports a bigger model than the tier's is billed
   at the bigger one (`model-above-tier`; an unrecognised model bills at T2 and is
   flagged `unknown-model`). Exported Gemini, Qwen and Codex agent files written with
-  `model: inherit` run on the parent's model, which is the largest leak today:
-  `memctl.py cost audit` lists them (`lint` warns), and
-  `scripts/export-agents.py --apply-tiers` pins each to its tier's model. Codex has no
-  confirmed names yet, so it cannot be pinned.
+  `model: inherit` run on the parent's model. `[export] apply_tiers = true` in
+  `tiers.toml` (on by default) makes `scripts/export-agents.py` pin each to its tier's
+  model; `memctl.py cost audit` lists what still inherits (`lint` warns). Codex has no
+  confirmed names yet, so its 41 files cannot be pinned.
 - **Antigravity CLI** is in `tiers.toml` as `pin = "none"` with no model names, billed at T2,
   because nothing confirms it can set a model per delegate. Fill it in from its docs, then
   set `pin = "model"`.
@@ -280,9 +280,9 @@ the context a diff loads small.
 
 Model names go stale. `tiers.toml` records a `verified` date per runtime; an empty
 name (Codex today) means no official name was confirmed and must be set before
-routing there. `scripts/export-agents.py --apply-tiers` writes each agent's tier
-model into the Codex, Gemini and Qwen agent files; by default they use the
-runtime's own model (`inherit`).
+routing there. With `[export] apply_tiers = true` (the default) `scripts/export-agents.py`
+writes each agent's tier model into the Codex, Gemini and Qwen agent files; a runtime
+with no name for the tier, or `apply_tiers = false`, gets `inherit`.
 
 ## Runtime differences
 

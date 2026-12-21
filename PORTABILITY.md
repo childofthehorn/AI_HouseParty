@@ -55,8 +55,9 @@ flowchart LR
 | `.agents/agents/<name>.md` | Kimi Code CLI | `name`, `description`; Kimi has no `model` field (*whether it requires other fields is unconfirmed*) |
 | `CLAUDE.md`, `GEMINI.md`, `QWEN.md` | Claude Code, Gemini CLI, Qwen Code | import `AGENTS.md` (not for Qwen, which reads it itself) and the shared + per-runtime memory indexes |
 
-`--apply-tiers` also writes each agent's tier model into the Codex, Gemini and Qwen
-files; off by default, so they use the runtime's own model.
+It also writes each agent's tier model into the Codex, Gemini and Qwen files when
+`[export] apply_tiers` is true in `agents/tiers.toml` (the default) or `--apply-tiers` is
+passed; otherwise they use the runtime's own model (`inherit`).
 
 The path globs live in `PLATFORM_GLOBS` at the top of the script. They assume the
 `AGENTS.md` layout; change them with it.

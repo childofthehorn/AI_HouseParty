@@ -20,8 +20,9 @@ Targets (see PORTABILITY.md for what each runtime reads):
   context  CLAUDE.md, GEMINI.md, QWEN.md    thin roots that import AGENTS.md (where the runtime
                                             does not read it itself) and the memory indexes
 
---apply-tiers writes each agent's tier model (agents/tiers.toml) into the codex, gemini and
-qwen files. Off by default: those files then use the runtime's own model ("inherit").
+Each agent's tier model (agents/tiers.toml) is written into the codex, gemini and qwen files
+when `[export] apply_tiers` is true there, or with --apply-tiers. Otherwise those files use
+the runtime's own model ("inherit").
 """
 import argparse
 import functools
@@ -151,6 +152,12 @@ def trim_body(body, cap, src):
     return out
 
 
+def pins_tiers(root):
+    """True when agents/tiers.toml asks for tier models in the generated files."""
+    pol = tomllib.loads((root / "agents" / "tiers.toml").read_text())
+    return bool(pol.get("export", {}).get("apply_tiers"))
+
+
 def render(root, apply_tiers=False):
     """Return {relative path: content} for every generated file."""
     files = {}
@@ -276,7 +283,7 @@ def main():
     if unknown:
         ap.error(f"unknown targets: {', '.join(sorted(unknown))}")
 
-    files = {p: c for p, c in render(ROOT, args.apply_tiers).items() if wanted(p, targets)}
+    files = {p: c for p, c in render(ROOT, args.apply_tiers or pins_tiers(ROOT)).items() if wanted(p, targets)}
     validate(files)
     out = pathlib.Path(args.out)
 

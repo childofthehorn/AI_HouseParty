@@ -427,8 +427,8 @@ def cmd_cost_audit(a):
     for rt, _, _ in problems:
         by_rt[rt] = by_rt.get(rt, 0) + 1
     if by_rt:
-        print("fix: scripts/export-agents.py --apply-tiers pins each agent to its tier's model "
-              "(then `scripts/export-agents.py --check` needs the same flag)")
+        print("fix: set `[export] apply_tiers = true` in agents/tiers.toml and run scripts/export-agents.py; "
+              "a runtime with no model name for the tier stays on inherit until one is set")
     print(f"{len(problems)} agent files can run above their tier" + (f" ({', '.join(f'{k} {v}' for k, v in by_rt.items())})" if by_rt else ""))
     return 1 if problems else 0
 

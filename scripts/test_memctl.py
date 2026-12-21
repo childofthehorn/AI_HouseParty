@@ -407,6 +407,19 @@ class Cost(Base):
         (d / "golang-agent.md").write_text("---\nname: golang-agent\nmodel: gemini-3-pro-preview\n---\nbody\n")
         self.assertIn("above its default T1", self.run_cli("cost", "audit")[1])
 
+    def test_shipped_policy_pins_exported_agents_to_their_tier(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("export_agents", REAL / "scripts" / "export-agents.py")
+        ex = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ex)
+        self.assertTrue(ex.pins_tiers(self.tmp))
+        files = ex.render(REAL, ex.pins_tiers(self.tmp))
+        self.assertIn('model: "gemini-3-flash-preview"', files[".gemini/agents/golang-agent.md"])
+        self.assertNotIn("inherit", files[".qwen/agents/golang-agent.md"].split("---")[1])
+        f = self.tmp / "agents" / "tiers.toml"
+        f.write_text(f.read_text().replace("apply_tiers = true", "apply_tiers = false"))
+        self.assertFalse(ex.pins_tiers(self.tmp))
+
     def test_lint_rejects_bad_cost_policy(self):
         (self.tmp / ".claude" / "agent-memory").mkdir(parents=True)
         f = self.tmp / "agents" / "tiers.toml"

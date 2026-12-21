@@ -146,6 +146,13 @@ T0 = ""
 T1 = ""
 T2 = ""
 
+# Generated agent files (scripts/export-agents.py). With apply_tiers on, each Gemini,
+# Qwen and Codex agent pins its default tier's model instead of `inherit`, so a cheap
+# agent cannot run, and bill, at the parent session's tier. A runtime with no model
+# name for the tier still gets `inherit` (Codex today); `memctl.py cost audit` lists it.
+[export]
+apply_tiers = true
+
 # Extra memory scopes an agent reads besides its own (team lessons it must hold
 # delegates to).
 [memory.reads]
