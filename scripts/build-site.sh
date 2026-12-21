@@ -34,6 +34,7 @@ add_page README.md
 # /AGENTS/ would differ from /agents/ only by case; a trap on case-insensitive disks.
 add_page AGENTS.md /house-rules/
 add_page PORTABILITY.md
+add_page MEMORY-SYSTEM.md
 add_page ASSUMPTIONS.md
 add_page STYLE-RULES-TO-FILL.md
 # Folder READMEs become the folder's index page, so links to agents/README.md land on /agents/.

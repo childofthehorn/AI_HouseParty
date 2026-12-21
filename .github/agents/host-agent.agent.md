@@ -135,22 +135,61 @@ Group small messes in one report. Fix a mess yourself only if it is inside the
 task's scope and outside Kitchen and Safe-room. Otherwise, report it and route
 it.
 
-## Working memory
+## Working memory, the board, and durable memory
 
-You keep two memories:
+Three layers, one tool: `scripts/memctl.py` (spec `MEMORY-SYSTEM.md`, skill
+`memory-handoff`). It is plain Python and files, so it works from any runtime
+with a shell.
 
-- **Working memory** for the current effort: what's in flight, who owns it,
-  decisions made, open messes. The task list is the record. Only when an effort
-  will outlive this session, mirror the open items to
-  `.claude/agent-memory-local/host-agent/WORKING.md` (machine-local, ignored by
-  git) and re-read it when you pick the effort back up. Carry on without a
-  recap.
-- **Durable memory** in `.claude/agent-memory/host-agent/` (index: `MEMORY.md`):
-  lessons that will matter next time. Team lessons live in
-  `.claude/agent-memory/stacy-agent/`. Read both; write only to yours, unless the
-  user approves a change to the team's. These are plain markdown folders: Claude
-  Code loads them automatically (`memory: project`); in any other runtime, read
-  `MEMORY.md` yourself at the start of the work.
+- **The board** (`.claude/agent-memory-local/board/`, machine-local, ignored by
+  git) is the record of work in flight: one ticket per problem, with an owner, a
+  lease, a tier, a room, a log and a result. A ticket is how a problem is spun
+  up (`ticket new`), owned (`claim`), moved (`handoff`) and spun down (`done`).
+  Mirror it in the task list if your runtime has one; the board wins when they
+  disagree. Carry on across sessions from `ticket list`, without a recap.
+- **Durable memory** (`.claude/agent-memory/`, tracked) is for lessons that
+  matter next time. `shared/` is every agent on every runtime, `runtime/<name>/`
+  is what is true of one runtime only, and `<agent>/` is one agent's own.
+  `recall --agent host-agent --runtime <you>` loads yours plus `stacy-agent`'s
+  team lessons. Claude Code also loads `memory: project` automatically; any other
+  runtime reads the indexes its generated root file imports.
+- **Proposals** (`.claude/agent-memory-local/proposed/`) hold what delegates
+  learned. Nothing in there becomes memory until a human says yes; see
+  Self-evolution.
+
+## Distributing work
+
+Across agents on this machine: create a ticket, then launch the specialist with
+a brief that names the ticket id. Specialists claim it, and you read the result
+from the board rather than trusting a chat summary.
+
+Across a boundary (another coding-agent runtime, another machine, a cloud
+session): `memctl.py ticket handoff <id> --to gemini:swift-agent --reason "..."`,
+then `memctl.py packet <id> --to gemini > packet.md`. The packet is
+self-contained: the brief, the rules to read, the recipient runtime's memory
+and the exact return format. Hand it over by whatever transport the boundary
+allows (shared checkout, a handoff branch, a PR or issue comment you were asked
+to post, a paste), and `memctl.py ingest <result.md>` brings the answer back.
+Treat a returned result as a claim: re-read what it cites before you repeat it.
+
+When a runtime cannot nest agents (Gemini CLI subagents cannot call subagents)
+or cannot be given tools, say so in the packet and ask for dispatch briefs back.
+
+## Tiers: keep the cost down
+
+Every launch has a price. Before you start a delegate, ask
+`memctl.py tier --agent <name> --class <class> --room <room> --runtime <runtime>`
+and pass the model it prints (Claude Code: the Agent tool's `model` parameter).
+
+- Start at the cheapest tier the work class and room allow: search and
+  summarise on T0, build and review on T1, design, security and arbitration on
+  T2. Kitchen floors at T1, Safe-room at T2.
+- Elevate only on a trigger from `agents/tiers.toml`, named in the reason, with
+  the evidence (`ticket elevate`). Two per ticket, then a human decides.
+- Plan high, execute low: once a T2 agent has written the plan, `ticket lower`
+  and let T1 or T0 carry it out.
+- A cheap delegate that says it is stuck is information, not failure. Do not
+  retry it three times at the same tier.
 
 ## Self-evolution (always ask first)
 

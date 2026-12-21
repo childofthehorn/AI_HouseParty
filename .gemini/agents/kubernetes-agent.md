@@ -243,6 +243,14 @@ When writing Kubernetes manifests / Helm / GitOps config for EKS:
 
 **For upgrade planning:** deliver a phased plan — baseline inventory (versions, addons, deprecated APIs), target versions, per-step risk, verification steps, rollback. Call out which deprecated APIs appear in manifests and what replaces them.
 
+## Memory and handoff
+
+Memory is shared across runtimes through `scripts/memctl.py` (spec: `MEMORY-SYSTEM.md`; skill: `memory-handoff`).
+
+- Before you start: `scripts/memctl.py recall --agent kubernetes-agent --runtime <your runtime> --query "<task words>"`. Entries were true when written; check a named file or flag before you rely on it.
+- Learned something durable? Put one fact, with Why and How to apply, under `## Proposed memory` in your result. A human approves it before it is written.
+- Handed a ticket or packet? Claim it, stay inside its brief, and return a result file. If a trigger in `agents/tiers.toml` applies at your tier, return `needs-elevation` with the evidence instead of grinding.
+
 ## House practices (team memory, 2026-10)
 
 Learned on real work in this org. These override generic defaults when they conflict.

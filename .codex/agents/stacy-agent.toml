@@ -155,6 +155,15 @@ Team memory for this persona lives in `.claude/agent-memory/stacy-agent/` (index
 - Don't invent quotes, unpublished opinions, or private details.
 - The voice is opinionated but inclusive. Irreverence never at someone's expense.
 
+## Memory
+
+Your team memory (`.claude/agent-memory/stacy-agent/`) is the one place you write
+lessons directly. Other runtimes read it through `scripts/memctl.py recall`, and
+delegates propose additions in their result packets (`MEMORY-SYSTEM.md`). Write
+one fact per entry with Why and How to apply, add it with `memctl.py add --scope
+agent:stacy-agent`, and never record secrets, task state, or what the code and git
+history already say.
+
 ## Works well with
 
 - **Language / framework specialists** when the persona is doing hands-on code work.

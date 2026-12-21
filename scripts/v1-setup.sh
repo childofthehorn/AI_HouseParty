@@ -32,6 +32,10 @@ wants() {
     AGENTS.ios.md)          has '*.xcodeproj/*' ;;
     AGENTS.java.md)         has '*.java' '*pom.xml' ;;
     AGENTS.spring.md)       grep -rqs 'springframework' "$TARGET"/pom.xml "$TARGET"/*/pom.xml "$TARGET"/build.gradle.kts "$TARGET"/*/build.gradle.kts "$TARGET"/gradle/libs.versions.toml ;;
+    AGENTS.golang.md)       has '*.go' '*go.mod' ;;
+    AGENTS.cmp.md)          has '*composeResources/*' ;;
+    AGENTS.gradle.md)       has '*.gradle' '*.gradle.kts' ;;
+    AGENTS.web.md)          has '*.html' '*.css' '*.tsx' '*.jsx' ;;
     AGENTS.typescript.md)   has '*.ts' '*.tsx' '*.js' '*.jsx' ;;
     AGENTS.react.md)        grep -qs '"react"' "$TARGET"/package.json "$TARGET"/*/package.json ;;
     *)                      true ;;
@@ -55,7 +59,13 @@ for f in "$SRC/platform/"*.md; do
   name=$(basename "$f")
   if wants "$name"; then cp "$f" "$TARGET/platform/"; else echo "    skipping platform/$name (no matching files)"; fi
 done
-cp "$SRC/AGENTS.md" "$SRC/ASSUMPTIONS.md" "$TARGET/"
+cp "$SRC/AGENTS.md" "$SRC/ASSUMPTIONS.md" "$SRC/MEMORY-SYSTEM.md" "$TARGET/"
+
+# Shared memory, work board and tiers: AGENTS.md points every runtime at these.
+mkdir -p "$TARGET/agents" "$TARGET/.claude/agent-memory"
+cp "$SRC/scripts/memctl.py" "$SRC/scripts/test_memctl.py" "$TARGET/scripts/"
+cp "$SRC/agents/tiers.toml" "$TARGET/agents/"
+cp -r "$SRC/.claude/agent-memory/shared" "$SRC/.claude/agent-memory/runtime" "$TARGET/.claude/agent-memory/"
 
 # Platform rules as Cursor auto-attach rules (Copilot's copy travels inside .github/).
 if [ -d "$SRC/.cursor/rules" ]; then

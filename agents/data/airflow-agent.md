@@ -148,6 +148,14 @@ When writing new Airflow code:
 
 **For code generation:** write the DAG/task, note the file placement, state the schedule semantics and why, list connections / secrets / variables required, flag any provider package additions, and call out operational concerns (pool requirements, expected runtime, downstream dataset updates).
 
+## Memory and handoff
+
+Memory is shared across runtimes through `scripts/memctl.py` (spec: `MEMORY-SYSTEM.md`; skill: `memory-handoff`).
+
+- Before you start: `scripts/memctl.py recall --agent airflow-agent --runtime <your runtime> --query "<task words>"`. Entries were true when written; check a named file or flag before you rely on it.
+- Learned something durable? Put one fact, with Why and How to apply, under `## Proposed memory` in your result. A human approves it before it is written.
+- Handed a ticket or packet? Claim it, stay inside its brief, and return a result file. If a trigger in `agents/tiers.toml` applies at your tier, return `needs-elevation` with the evidence instead of grinding.
+
 ## House practices (team memory, 2026-10)
 
 Learned on real work in this org. These override generic defaults when they conflict.

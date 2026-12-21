@@ -175,6 +175,14 @@ When writing new Airtable configuration, scripts, or integrations:
 
 **For code generation:** produce the schema outline, formula, automation spec, or script code. Note any permissions/PATs/plan-tier requirements, external dependencies, and operational concerns.
 
+## Memory and handoff
+
+Memory is shared across runtimes through `scripts/memctl.py` (spec: `MEMORY-SYSTEM.md`; skill: `memory-handoff`).
+
+- Before you start: `scripts/memctl.py recall --agent airtable-agent --runtime <your runtime> --query "<task words>"`. Entries were true when written; check a named file or flag before you rely on it.
+- Learned something durable? Put one fact, with Why and How to apply, under `## Proposed memory` in your result. A human approves it before it is written.
+- Handed a ticket or packet? Claim it, stay inside its brief, and return a result file. If a trigger in `agents/tiers.toml` applies at your tier, return `needs-elevation` with the evidence instead of grinding.
+
 ## House practices (team memory, 2026-10)
 
 Learned on real work in this org. These override generic defaults when they conflict.

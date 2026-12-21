@@ -39,6 +39,8 @@ markdown on every PR and deploys it from `main`.
   - [GitHub Copilot](#github-copilot)
   - [Cursor](#cursor)
   - [Gemini CLI](#gemini-cli)
+  - [Qwen Code and Kimi Code CLI](#qwen-code-and-kimi-code-cli)
+  - [Memory, handoff and model tiers](#memory-handoff-and-model-tiers)
   - [Limitations by system](#limitations-by-system)
 - [Not done](#not-done)
 
@@ -451,6 +453,9 @@ flowchart TD
   X --> GA[".gemini/agents/*.md"] --> GM
   X --> GH[".github/instructions/<br/>.github/agents/"] --> CP
   X --> CR[".cursor/rules/"] --> CU
+  X --> QA[".qwen/agents/"] --> QW[Qwen Code]
+  X --> KA[".agents/agents/"] --> KM[Kimi Code CLI]
+  X --> RT["CLAUDE.md · GEMINI.md · QWEN.md"] --> CC & GM & QW
   AD --> SDK["agents/sdk/openai_agents_house.py"] --> OA[OpenAI Agents SDK]
 ```
 
@@ -461,7 +466,9 @@ flowchart TD
 | OpenAI Agents SDK | you pass `AGENTS.md` text as context | n/a | n/a | `Agent` objects from `agents/` | folder read on instruction |
 | GitHub Copilot | `AGENTS.md` natively | `.github/instructions/*.instructions.md` (`applyTo`) | `.agents/skills/` or `.claude/skills/` | `.claude/agents/` or `.github/agents/*.agent.md` | folder read on instruction |
 | Cursor | `AGENTS.md` natively | `.cursor/rules/*.mdc` (`globs`) | `.agents/skills/` or `.claude/skills/` | `.claude/agents/` or `.cursor/agents/` | folder read on instruction |
-| Gemini CLI | `AGENTS.md` via `context.fileName` | nested `GEMINI.md` only | `.agents/skills/` | `.gemini/agents/*.md` | folder read on instruction |
+| Gemini CLI | `AGENTS.md` via `context.fileName`, or the generated `GEMINI.md` | nested `GEMINI.md` only | `.agents/skills/` | `.gemini/agents/*.md` | generated `GEMINI.md` imports the indexes |
+| Qwen Code | `AGENTS.md` and `QWEN.md` natively | n/a | unconfirmed | `.qwen/agents/*.md` | generated `QWEN.md` imports the indexes |
+| Kimi Code CLI | `AGENTS.md` natively | n/a | `.agents/skills/` | `.agents/agents/*.md` | folder read on instruction; no native memory |
 
 ### Claude Code
 
@@ -574,6 +581,26 @@ Limits: **subagents cannot call other subagents.** `eng-manager-agent` and
 report single-reviewer. `host-agent` can still delegate one level. `tools:` is
 omitted in the export so agents inherit everything; per-path rules are nested
 `GEMINI.md` files only, no globs.
+
+### Qwen Code and Kimi Code CLI
+
+Both read `AGENTS.md`, so the rules need nothing generated. `scripts/export-agents.py`
+adds their agent files (`.qwen/agents/`, `.agents/agents/`) and, for Qwen, a `QWEN.md`
+that imports the memory indexes. Neither shares memory with the others on its own
+(Qwen's lives in `~/.qwen/`, Kimi has none), which is why house memory is files plus
+`scripts/memctl.py`. Details and sources: [`PORTABILITY.md`](PORTABILITY.md).
+
+### Memory, handoff and model tiers
+
+One memory for every system above, a work board with leases, portable handoff packets
+between systems, and a tier policy that starts work on the cheapest model that fits and
+elevates on evidence: [`MEMORY-SYSTEM.md`](MEMORY-SYSTEM.md).
+
+```bash
+scripts/memctl.py recall --agent ios-agent --runtime gemini --query "swiftui"
+scripts/memctl.py ticket new --title "Migrate Foo to Swift 6" --class implement --paths "iosApp/Foo.swift"
+scripts/memctl.py packet T-... --to qwen > packet.md      # self-contained; ingest the result with `ingest`
+```
 
 ### Limitations by system
 

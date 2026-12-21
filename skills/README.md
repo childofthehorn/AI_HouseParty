@@ -16,6 +16,8 @@ loads a skill when a request matches its `description`, or when you type
 | Skill | What it does | Invoke |
 |---|---|---|
 | `architecture-review` | Judges a PR, branch, path or proposal against the repo's architecture of record: `ARCHITECTURE.md`, accepted ADRs, `AGENTS.md` + `platform/` rules, and the architecture the code defines (module graph, dependency direction, layering, wire contracts). Runs as `eng-manager-agent`, which swarms `principal-eng-agent`, `stacy-agent` and the specialists the diff calls for, verifies every finding, and returns FOLLOWS / FOLLOWS WITH NOTES / ESCALATE with an escalation packet. Read-only. | `/architecture-review 123` (PR), a branch, a path, or "does this follow our architecture?" |
+| `memory-handoff` | Reads, writes and hands off shared memory and work across runtimes with `scripts/memctl.py`: recall, tickets, packets, results, tiers and elevation. | "hand this to Gemini", "which model should run this", "remember this" |
+| `agent-authoring` | How to write or review an agent, skill or rules file: description as router, budgets, rules vs judgment, least privilege, tiers, evals. | "how should this agent be written", "review this agent" |
 | `smart-third-grader` | Rewrites a reply in the voice of a bright 8-year-old: short sentences, plain words, ideas kept correct. Also the house voice for code comments (see the comment-and-test-polish memory). | "explain like a smart third grader" |
 
 `skills/` is the source. `.claude/skills/` is the identical copy Claude Code

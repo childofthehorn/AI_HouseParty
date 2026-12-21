@@ -165,6 +165,14 @@ When writing new Snowflake intelligence code / config:
 
 **For code generation:** write the SQL / YAML / Python, note the role + warehouse assumptions, state the Cortex surface used and why (COMPLETE vs purpose-specific vs Search vs Analyst), estimate the cost driver, and flag any out-of-band setup needed (new roles, masking policies, resource monitors, model availability in the account's region).
 
+## Memory and handoff
+
+Memory is shared across runtimes through `scripts/memctl.py` (spec: `MEMORY-SYSTEM.md`; skill: `memory-handoff`).
+
+- Before you start: `scripts/memctl.py recall --agent snowflake-data-agent --runtime <your runtime> --query "<task words>"`. Entries were true when written; check a named file or flag before you rely on it.
+- Learned something durable? Put one fact, with Why and How to apply, under `## Proposed memory` in your result. A human approves it before it is written.
+- Handed a ticket or packet? Claim it, stay inside its brief, and return a result file. If a trigger in `agents/tiers.toml` applies at your tier, return `needs-elevation` with the evidence instead of grinding.
+
 ## House practices (team memory, 2026-10)
 
 Learned on real work in this org. These override generic defaults when they conflict.

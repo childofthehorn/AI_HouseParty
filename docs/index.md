@@ -139,3 +139,4 @@ your repo and how to check each one; only you know where your Kitchen is.
 | one repo to follow the house rules | [One repository](README.md#one-repository) | [House rules](AGENTS.md), [Platform rules](platform/README.md) |
 | the same house across several repos | [A set of repositories](README.md#a-set-of-repositories) | [Decisions](adr/README.md), [Agents](agents/README.md) |
 | a tool other than Claude Code | [Other AI systems](PORTABILITY.md) | [Which system reads what](README.md#which-system-reads-what) |
+| agents on several tools sharing memory, work and a model budget | [Memory, handoff and tiers](MEMORY-SYSTEM.md) | [ADR-0004](adr/0004-agent-memory-and-handoff.md), [Agents](agents/README.md#memory-handoff-and-tiers) |
