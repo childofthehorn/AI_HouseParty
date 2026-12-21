@@ -38,6 +38,7 @@ ROOT = pathlib.Path(os.environ.get("MEMCTL_ROOT") or pathlib.Path(__file__).reso
 MEM_TYPES = ("user", "feedback", "project", "reference")
 INDEX_LIMIT = 200
 BODY_WARN = 6000
+PLATFORM_WARN = 15000  # bytes; a diff loads AGENTS.md plus two or three platform files
 STATUSES = ("open", "claimed", "blocked", "handoff", "done", "cancelled")
 SECRETS = re.compile(
     r"(ghp_[A-Za-z0-9]{20,}|gh[ousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{30,}"
@@ -905,6 +906,9 @@ def cmd_lint(a):
         if any(not isinstance(v, (int, float)) or v < 0 for v in bud.values()):
             errs.append("agents/tiers.toml: cost.budget values must be numbers, 0 or more")
         lint_catalog(pol, errs)
+        for f in sorted((ROOT / "platform").glob("AGENTS.*.md")):
+            if f.stat().st_size > PLATFORM_WARN:
+                warns.append(f"platform/{f.name} is {f.stat().st_size} bytes (over {PLATFORM_WARN}); trim it or split it so the context stays small")
         if cost_cfg(pol)[2].get("max_effort", "medium") not in effort_ladder(load_catalog(pol)):
             errs.append("agents/tiers.toml: cost.light max_effort is not on the effort ladder")
         leaky = audit_agents(pol)

@@ -508,6 +508,16 @@ class Models(Base):
         self.assertIn("prefer must be", out)
         self.assertIn("unknown tier 'T7'", out)
 
+    def test_lint_warns_on_an_oversized_platform_file_only(self):
+        (self.tmp / ".claude" / "agent-memory").mkdir(parents=True)
+        (self.tmp / "platform").mkdir()
+        (self.tmp / "platform" / "AGENTS.big.md").write_text("x" * (memctl.PLATFORM_WARN + 1))
+        (self.tmp / "platform" / "AGENTS.small.md").write_text("x")
+        code, out, _ = self.run_cli("lint")
+        self.assertEqual(code, 0)
+        self.assertIn("AGENTS.big.md is", out)
+        self.assertNotIn("AGENTS.small.md", out)
+
     def test_every_shipped_model_matches_the_policy(self):
         pol = memctl.tomllib.loads((REAL / "agents" / "tiers.toml").read_text())
         cat = memctl.tomllib.loads((REAL / "agents" / "models.toml").read_text())

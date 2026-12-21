@@ -275,6 +275,9 @@ scripts/memctl.py model remove qwen3.8-flash          # disables a shipped model
   on any runtime gets the same instructions. Delegates report `effort` in the result; the
   ledger scales a call's units by the effort multiplier.
 
+`memctl.py lint` warns when a `platform/AGENTS.*.md` file passes 15 KB, so the per-stack split keeps
+the context a diff loads small.
+
 Model names go stale. `tiers.toml` records a `verified` date per runtime; an empty
 name (Codex today) means no official name was confirmed and must be set before
 routing there. `scripts/export-agents.py --apply-tiers` writes each agent's tier
