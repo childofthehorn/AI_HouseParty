@@ -56,7 +56,7 @@ flowchart LR
 | `.claude/agent-memory/<agent>/` | one agent's own memory (Claude Code loads it for `memory: project`) | Living Room | yes |
 | `.claude/agent-memory-local/board/` | tickets, leases, locks | n/a | no |
 | `.claude/agent-memory-local/proposed/` | memory proposals waiting for a human | n/a | no |
-| `agents/tiers.toml` | tiers, work classes, room floors, elevation rules, model per runtime, default tier per agent | Kitchen | yes |
+| `agents/tiers.toml` | tiers, work classes, room floors, elevation rules, model per runtime, agent specializations | Kitchen | yes |
 | `scripts/memctl.py` | the tool; `scripts/test_memctl.py` tests it | Kitchen | yes |
 | `skills/memory-handoff/`, `skills/agent-authoring/` | how agents use it, how to write them | Kitchen | yes |
 | `CLAUDE.md`, `GEMINI.md`, `QWEN.md` | generated roots that import the memory indexes | Living Room | yes |
@@ -193,8 +193,31 @@ Cost is the point. `agents/tiers.toml` defines three tiers, relative cost 1 / 5 
 
 A ticket's starting tier is the highest of: its work class (`search` to `arbitrate`),
 its room's floor (Kitchen T1, Safe-room T2), and, for agent launches, the agent's
-default. Each runtime maps tiers to a model in the same file (Claude Code: aliases
+start tier. Each runtime maps tiers to a model in the same file (Claude Code: aliases
 `haiku` / `sonnet` / `opus`, passed as the Agent tool's `model` parameter).
+
+### Specializations
+
+Every agent belongs to exactly one specialization in `tiers.toml` (`lint` fails otherwise).
+A specialization sets three things for its agents:
+
+| Key | Meaning |
+|---|---|
+| `start` | the agent's own start tier |
+| `ceiling` | the highest tier `ticket elevate` reaches for the ticket's owner; past it needs the `safety` trigger or a human's `--force`, or hand the ticket to a specialist whose ceiling allows it |
+| `category` | `coding`, `general` or `design`: which models the agent runs on inside its tier |
+
+| Specialization | Start | Ceiling | Category |
+|---|---|---|---|
+| orchestration, architecture, leadership | T2 | T2 | general (architecture: coding) |
+| review, mobile, language, backend, web, infrastructure, data | T1 | T2 | coding |
+| product | T1 | T2 | general |
+| design | T1 | T2 | design |
+| mentoring | T1 | T1 | general |
+| research | T0 | T1 | general |
+
+`[agents]` overrides one agent's start tier; keep it empty unless an agent really differs
+from its peers. Floors still win: a research ticket on a Kitchen path starts at T1.
 
 Rules:
 
@@ -247,9 +270,19 @@ supports and an optional `directive`. It also holds the effort ladder
 constraints, the effort floors and one directive per work class. The base set is the best
 available as of its header date; the numbers and tags are editorial, so change them.
 
+Each model lists the categories it is `best_for` (`[categories]`: `coding`, `general`,
+`design`; add your own). `model pick --agent <name>` and `packet --to <rt>:<agent>` use the
+agent's specialization: its start tier and its category. With the `speed`, `balanced` and
+`quality` constraints (`category = "require"`) only models best for the category are
+candidates, so Go work on Qwen gets `qwen3-coder-plus` and T2 design on Claude gets Fable.
+The `cost` constraint (`category = "prefer"`, and light mode) lets price decide and uses the
+category to break ties. If no model in the tier is best for the category, pick says so and
+takes the tier's best overall; it never raises the tier.
+
 ```bash
 scripts/memctl.py model list --runtime qwen
 scripts/memctl.py model pick --runtime claude --class design --constraint quality   # or --ticket T-...
+scripts/memctl.py model pick --runtime qwen --agent golang-agent                    # specialization: T1, coding
 scripts/memctl.py model add --id my-model --runtime qwen --tiers T1 --tags coding --cost 0.8
 scripts/memctl.py model remove qwen3.8-flash          # disables a shipped model; deletes your own
 ```

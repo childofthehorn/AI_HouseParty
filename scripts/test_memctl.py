@@ -540,3 +540,46 @@ class Models(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Specializations(Base):
+    def pick(self, *argv):
+        import json
+        return json.loads(self.ok("model", "pick", *argv, "--json"))
+
+    def test_agent_tier_comes_from_its_specialization(self):
+        pol = memctl.policy()
+        self.assertEqual(memctl.specialization(pol, "golang-agent")[0], "language")
+        self.assertEqual(memctl.resolve_tier(pol, "market-research-agent"), "T0")
+        self.assertEqual(memctl.resolve_tier(pol, "career-eng-agent"), "T1")
+        self.assertEqual(memctl.resolve_tier(pol, "host-agent"), "T2")
+        self.assertEqual(memctl.resolve_tier(pol, "market-research-agent", room="kitchen"), "T1")  # floors still win
+
+    def test_category_picks_the_model_best_for_the_work(self):
+        self.assertEqual(self.pick("--runtime", "qwen", "--agent", "golang-agent")["model"], "qwen3-coder-plus")
+        self.assertEqual(self.pick("--runtime", "qwen", "--agent", "customer-product-agent")["model"], "qwen3.8-flash")
+        self.assertEqual(self.pick("--runtime", "claude", "--tier", "T2", "--category", "design")["model"], "claude-fable-5-1")
+        self.assertEqual(self.pick("--runtime", "claude", "--tier", "T2", "--category", "coding")["model"], "claude-opus-5-5")
+        # cost constraint: price decides, the category only breaks ties
+        self.assertEqual(self.pick("--runtime", "qwen", "--agent", "golang-agent", "--constraint", "cost")["model"], "qwen3.8-flash")
+        self.assertIn("unknown category", self.bad("model", "pick", "--runtime", "claude", "--category", "poetry"))
+
+    def test_elevation_stops_at_the_owners_ceiling(self):
+        tid = self.new_ticket("--class", "search")
+        self.ok("ticket", "claim", tid, "--as", "market-research-agent@claude")
+        self.ok("ticket", "elevate", tid, "--to", "T1", "--reason", "design-choice: two sources disagree on market size")
+        err = self.bad("ticket", "elevate", tid, "--to", "T2", "--reason", "conflict: two reports disagree on it")
+        self.assertIn("ceiling", err)
+        self.ok("ticket", "elevate", tid, "--to", "T2", "--reason", "safety: the brief now touches billing data")
+
+    def test_lint_requires_every_agent_in_exactly_one_specialization(self):
+        (self.tmp / ".claude" / "agent-memory").mkdir(parents=True)
+        d = self.tmp / "agents" / "misc"
+        d.mkdir()
+        (d / "stray-agent.md").write_text("---\nname: stray-agent\n---\n")
+        code, out, _ = self.run_cli("lint")
+        self.assertEqual(code, 1)
+        self.assertIn("stray-agent is in no specialization", out)
+        f = self.tmp / "agents" / "tiers.toml"
+        f.write_text(f.read_text().replace('agents = ["career-eng-agent"]', 'agents = ["career-eng-agent", "golang-agent"]'))
+        self.assertIn("golang-agent is in both", self.run_cli("lint")[1])

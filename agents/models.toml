@@ -37,18 +37,22 @@ directive = "Be exhaustive. List the alternatives and why you rejected them, att
 [constraints.cost]
 effort = "low"
 prefer = "cheapest"
+category = "prefer"     # price decides; best_for only breaks ties (light mode uses this)
 
 [constraints.speed]
 effort = "low"
 prefer = "fastest"
+category = "require"    # only models best_for the specialization's category, if any
 
 [constraints.balanced]
 effort = "medium"
 prefer = "cheapest"
+category = "require"    # only models best_for the specialization's category, if any
 
 [constraints.quality]
 effort = "high"
 prefer = "best"
+category = "require"    # only models best_for the specialization's category, if any
 
 # --- floors: the lowest effort allowed, whatever the constraint or light mode says ------
 [floors.classes]
@@ -73,8 +77,19 @@ design = "Give a recommendation, the alternatives considered, and what would cha
 security = "Assume hostile input. Name the trust boundary, the asset and the abuse path for each finding."
 arbitrate = "Decide between the conflicting results using their evidence, not their confidence."
 
+# --- categories ------------------------------------------------------------------------
+# The standard kinds of work a model is chosen for. Add your own here or in the local file.
+[categories]
+coding = "write, refactor, debug and review code; tool use in a repo"
+general = "plan, route, summarise, research, decide; broad reasoning in prose"
+design = "UI/UX, visual and interaction design, multimodal review of screens"
+
 # --- models -----------------------------------------------------------------------------
 # tiers   tiers it can serve (T0 scout, T1 builder, T2 architect)
+# best_for  categories (below) it is among the best at in its tiers; a specialization's
+#           `category` (agents/tiers.toml) picks from these: a constraint with
+#           category = "require" keeps only them, "prefer" lets price decide and uses them
+#           to break ties
 # tags    what it is for; `memctl.py model pick --need <tag>` filters on them
 # cost    relative price inside its tier (1.0 = the tier's reference model)
 # rank    quality order inside a tier; `prefer = "best"` takes the highest
@@ -83,6 +98,7 @@ arbitrate = "Decide between the conflicting results using their evidence, not th
 
 [models."claude-haiku-5-5"]
 runtime = "claude"
+best_for = ["general"]
 tiers = ["T0"]
 tags = ["fast", "cheap", "triage", "mechanical"]
 cost = 1.0
@@ -91,6 +107,7 @@ effort_map = { low = "effort=low", medium = "effort=medium" }
 
 [models."claude-sonnet-5-5"]
 runtime = "claude"
+best_for = ["coding", "general", "design"]
 tiers = ["T1"]
 tags = ["coding", "agentic", "tool-use"]
 cost = 1.0
@@ -99,6 +116,7 @@ effort_map = { low = "effort=low", medium = "effort=medium", high = "effort=high
 
 [models."claude-opus-5-5"]
 runtime = "claude"
+best_for = ["coding", "general"]
 tiers = ["T2"]
 tags = ["reasoning", "coding", "long-horizon", "review"]
 cost = 1.0
@@ -107,6 +125,7 @@ effort_map = { low = "effort=low", medium = "effort=medium", high = "effort=high
 
 [models."claude-fable-5-1"]
 runtime = "claude"
+best_for = ["design", "general"]
 tiers = ["T2"]
 tags = ["reasoning", "highest-quality", "long-horizon", "design"]
 cost = 1.6
@@ -116,6 +135,7 @@ directive = "You are the most expensive model in the house: decide, write the pl
 
 [models."gemini-3-flash-preview"]
 runtime = "gemini"
+best_for = ["general", "coding", "design"]
 tiers = ["T0", "T1"]
 tags = ["fast", "cheap", "multimodal", "mechanical"]
 cost = 1.0
@@ -124,6 +144,7 @@ effort_map = { low = "thinking_level=low", high = "thinking_level=high" }
 
 [models."gemini-3-pro-preview"]
 runtime = "gemini"
+best_for = ["design", "general", "coding"]
 tiers = ["T2"]
 tags = ["reasoning", "multimodal", "design"]
 cost = 1.0
@@ -132,16 +153,19 @@ effort_map = { low = "thinking_level=low", high = "thinking_level=high" }
 
 [models."qwen3.6-flash"]
 runtime = "qwen"
+best_for = ["general"]
 tiers = ["T0"]
 tags = ["fast", "cheap", "mechanical"]
 
 [models."qwen3.8-flash"]
 runtime = "qwen"
+best_for = ["general"]
 tiers = ["T1"]
 tags = ["fast", "coding"]
 
 [models."qwen3-coder-plus"]
 runtime = "qwen"
+best_for = ["coding"]
 tiers = ["T1"]
 tags = ["coding"]
 rank = 1
@@ -149,15 +173,18 @@ cost = 1.3
 
 [models."qwen4-max"]
 runtime = "qwen"
+best_for = ["design", "general", "coding"]
 tiers = ["T2"]
 tags = ["reasoning", "design"]
 
 [models."kimi-k3"]
 runtime = "kimi"
+best_for = ["coding", "general"]
 tiers = ["T0", "T1"]
 tags = ["coding", "agentic"]
 
 [models."kimi-k3.1-pro"]
 runtime = "kimi"
+best_for = ["general"]
 tiers = ["T2"]
 tags = ["reasoning", "long-horizon"]

@@ -117,7 +117,7 @@ Two per ticket, then a human decides. After the higher tier writes the plan, dro
 ### Models, effort and constraints
 
 ```bash
-scripts/memctl.py model pick --runtime <runtime> --ticket T-... --constraint cost|speed|balanced|quality [--effort low|medium|high|max] [--need <tag>]
+scripts/memctl.py model pick --runtime <runtime> --ticket T-... --constraint cost|speed|balanced|quality [--effort low|medium|high|max] [--need <tag>] [--agent <name> | --category coding|general|design]
 ```
 
 prints the model, effort level and directive for the work. The constraint picks the model and
@@ -134,7 +134,7 @@ scripts/memctl.py cost report --by tier # spend, share, savings versus running e
 scripts/memctl.py cost audit            # agents and runtimes that can run above their tier
 ```
 
-When cost is the primary concern, run `mode light`. It drops agent-default tiers, allows one
+When cost is the primary concern, run `mode light`. It drops agent start tiers, allows one
 elevation per ticket and only for `safety`, shrinks recall and packets, and refuses to
 dispatch to a runtime that would run the work above its tier. Safety floors do not move.
 A spent daily or ticket budget stops new claims and elevations until a human passes

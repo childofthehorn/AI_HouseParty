@@ -146,7 +146,7 @@ design: [`MEMORY-SYSTEM.md`](../MEMORY-SYSTEM.md). Skill: `memory-handoff`.
 | `.claude/agent-memory/runtime/<name>/` | facts about one runtime (`claude`, `gemini`, `qwen`, `kimi`, `codex`) |
 | `.claude/agent-memory/<agent>/` | one agent's own memory; `stacy-agent` writes team lessons as it learns, `host-agent` only after you approve each one |
 | `.claude/agent-memory-local/` | machine-local: the work board, `host-agent`'s `WORKING.md`, memory proposals. Ignored by git |
-| `agents/tiers.toml` | tiers T0/T1/T2, work classes, room floors, elevation triggers, the model per runtime, each agent's default tier |
+| `agents/tiers.toml` | tiers T0/T1/T2, work classes, room floors, elevation triggers, the model per runtime, each agent's specialization (start tier, ceiling, model category) |
 
 Cost: work starts on the cheapest tier its class and room allow (`memctl.py tier`),
 `host-agent` and `eng-manager-agent` pass that tier's model when they launch a
@@ -208,7 +208,7 @@ repeat the rsync per repo.
    `description`, `tools`). If it delegates, include `Agent` in `tools`.
 2. Add a House practices section built from `.claude/agent-memory/stacy-agent/`,
    plus its `platform/` rules if it is a stack agent.
-3. Set its default tier in `tiers.toml` and give it the "Memory and handoff" section.
+3. Add it to one `[specializations.*]` in `tiers.toml` and give it the "Memory and handoff" section.
 4. Add a row to the roster above and to `eng-manager-agent`'s roster, then sync
    the copies.
 

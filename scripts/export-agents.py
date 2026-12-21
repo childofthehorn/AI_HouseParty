@@ -98,7 +98,8 @@ def load_agents(root):
 def tier_model(root, name, runtime):
     """Model for an agent's default tier on a runtime, or None if unset."""
     pol = tomllib.loads((root / "agents" / "tiers.toml").read_text())
-    tier = pol.get("agents", {}).get(name)
+    tier = pol.get("agents", {}).get(name) or next(
+        (sp.get("start") for sp in pol.get("specializations", {}).values() if name in sp.get("agents", [])), None)
     return (pol.get("runtimes", {}).get(runtime, {}).get(tier) or None) if tier else None
 
 

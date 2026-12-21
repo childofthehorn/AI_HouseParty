@@ -159,6 +159,19 @@ def check_tier(pol, t):
     return t
 
 
+def specialization(pol, agent):
+    """(name, spec) for an agent's specialization in tiers.toml, or (None, {})."""
+    for name, spec in pol.get("specializations", {}).items():
+        if agent in spec.get("agents", []):
+            return name, spec
+    return None, {}
+
+
+def agent_tier(pol, agent):
+    """An agent's own start tier: its [agents] override, else its specialization's start."""
+    return pol.get("agents", {}).get(agent) or specialization(pol, agent)[1].get("start")
+
+
 def resolve_tier(pol, agent=None, room=None, klass=None, explicit=None, light=False):
     """Lowest allowed starting tier: max of the explicit, class, room and agent defaults.
 
@@ -172,8 +185,8 @@ def resolve_tier(pol, agent=None, room=None, klass=None, explicit=None, light=Fa
         cands.append(pol["classes"][klass])
     if room and room in pol["rooms"]:
         cands.append(pol["rooms"][room])
-    if agent and agent in pol.get("agents", {}) and not (light and pol.get("cost", {}).get("light", {}).get("ignore_agent_defaults", True)):
-        cands.append(pol["agents"][agent])
+    if agent and agent_tier(pol, agent) and not (light and pol.get("cost", {}).get("light", {}).get("ignore_agent_defaults", True)):
+        cands.append(agent_tier(pol, agent))
     return max(cands, key=tier_rank) if cands else ("T0" if light else "T1")
 
 
@@ -402,7 +415,7 @@ def audit_agents(pol):
     for rt, d, pat in AGENT_FILES:
         for f in sorted((ROOT / d).glob(pat)) if (ROOT / d).is_dir() else []:
             name = f.stem.replace(".agent", "")
-            tier = pol.get("agents", {}).get(name)
+            tier = agent_tier(pol, name)
             if not tier:
                 continue
             model = agent_model(f)
@@ -448,7 +461,7 @@ def catalog_files():
 
 def load_catalog(pol):
     """The merged catalog: effort ladder, constraints, floors, directives and models by id."""
-    cat = {"effort": {}, "constraints": {}, "floors": {"classes": {}, "rooms": {}}, "directives": {}, "models": {}}
+    cat = {"categories": {}, "effort": {}, "constraints": {}, "floors": {"classes": {}, "rooms": {}}, "directives": {}, "models": {}}
     for f in catalog_files():
         if not f.exists():
             continue
@@ -456,7 +469,7 @@ def load_catalog(pol):
             d = tomllib.loads(f.read_text())
         except tomllib.TOMLDecodeError as e:
             raise Fail(f"{f.relative_to(ROOT) if f.is_relative_to(ROOT) else f}: {e}") from None
-        for k in ("effort", "constraints", "directives", "models"):
+        for k in ("categories", "effort", "constraints", "directives", "models"):
             cat[k].update(d.get(k, {}))
         for k in ("classes", "rooms"):
             cat["floors"][k].update(d.get("floors", {}).get(k, {}))
@@ -479,13 +492,20 @@ def effort_rank(cat, e):
     return effort_ladder(cat).index(e)
 
 
-def pick_model(pol, rt, tier, klass=None, room=None, effort=None, constraint=None, need=(), light=None):
+def pick_model(pol, rt, tier, klass=None, room=None, effort=None, constraint=None, need=(), light=None, category=None):
     """Choose a model on a runtime for work that must run at `tier`, and an effort level for it.
 
     Tier is an input (only elevation changes it). A model that can serve the tier and has every
     needed tag is chosen by the constraint's preference; if none can, the next tier up that
-    has one is returned with raised=True, which is an elevation and needs a trigger."""
+    has one is returned with raised=True, which is an elevation and needs a trigger.
+
+    A category (coding, general, design) narrows the tier's candidates to the models
+    `best_for` it; if none is, any model serves, with a note. A constraint with
+    category = "prefer" (cost, which light mode uses) lets price decide and the category
+    only breaks ties, so light mode stays light."""
     cat = load_catalog(pol)
+    if category and category not in cat["categories"]:
+        raise Fail(f"unknown category {category!r}; one of {', '.join(cat['categories']) or '(none defined)'}")
     if rt not in runtimes(pol):
         raise Fail(f"unknown runtime {rt!r}")
     light = is_light(pol) if light is None else light
@@ -509,7 +529,13 @@ def pick_model(pol, rt, tier, klass=None, room=None, effort=None, constraint=Non
         cands = [(i, m) for i, m in pool.items() if serve(m, t) == t]
         if cands:
             pref = cons.get("prefer", "cheapest")
-            keys = {"cheapest": lambda im: (im[1].get("cost", 1.0), -im[1].get("rank", 0)),
+            fit = [im for im in cands if category in im[1].get("best_for", [])] if category else cands
+            if category and not fit:
+                notes.append(f"no {rt} model at {t} is best for {category}; using the tier's best overall")
+            elif cons.get("category", "require") == "require":
+                cands = fit
+            miss = (lambda im: category not in im[1].get("best_for", [])) if category else (lambda im: False)
+            keys = {"cheapest": lambda im: (im[1].get("cost", 1.0), miss(im), -im[1].get("rank", 0)),
                     "fastest": lambda im: ("fast" not in im[1].get("tags", []), im[1].get("cost", 1.0)),
                     "best": lambda im: (-im[1].get("rank", 0), im[1].get("cost", 1.0))}
             chosen = (min(cands, key=keys.get(pref, keys["cheapest"])), t)
@@ -541,7 +567,8 @@ def pick_model(pol, rt, tier, klass=None, room=None, effort=None, constraint=Non
     parts = [cat["effort"].get(got, {}).get("directive"), cat["directives"].get(klass), m.get("directive")]
     return {"runtime": rt, "model": mid, "tier": at, "asked_tier": tier, "raised": raised, "constraint": cname,
             "effort": got, "native": m.get("effort_map", {}).get(got, ""), "cost": round(m.get("cost", 1.0) * eff_cost, 2),
-            "directive": " ".join(x.strip() for x in parts if x), "notes": notes, "tags": m.get("tags", [])}
+            "directive": " ".join(x.strip() for x in parts if x), "notes": notes, "tags": m.get("tags", []),
+            "category": category or "", "best_for": m.get("best_for", [])}
 
 
 def cmd_model_list(a):
@@ -563,14 +590,16 @@ def cmd_model_pick(a):
     if a.ticket:
         tm, _ = load(a.ticket)
         room, klass, tier = room or tm["room"], klass or tm.get("class"), tier or tm["tier"]
-    tier = tier or resolve_tier(pol, room=room, klass=klass, light=is_light(pol))
+    tier = tier or resolve_tier(pol, a.agent, room=room, klass=klass, light=is_light(pol))
+    category = a.category or specialization(pol, a.agent)[1].get("category")
     r = pick_model(pol, a.runtime, check_tier(pol, tier), klass, room, a.effort, a.constraint,
-                   [n for n in (a.need or "").split(",") if n])
+                   [n for n in (a.need or "").split(",") if n], category=category)
     if a.json:
         print(json.dumps(r, indent=2))
         return
     eff = f"{r['effort']}" + (f" ({r['native']})" if r["native"] else "")
-    print(f"{r['runtime']}:{r['model']}  {r['tier']}  effort {eff}  ~x{r['cost']:g}  [{r['constraint']}, {current_mode(pol)[0]} mode]")
+    print(f"{r['runtime']}:{r['model']}  {r['tier']}  effort {eff}  ~x{r['cost']:g}  "
+          f"[{r['constraint']}{', ' + r['category'] if r['category'] else ''}, {current_mode(pol)[0]} mode]")
     if r["directive"]:
         print(f"directive: {r['directive']}")
     for n in r["notes"]:
@@ -884,9 +913,7 @@ def cmd_lint(a):
         lint_dir(d, errs, warns)
     with contextlib.suppress(Fail):
         pol = policy()
-        for agent in pol.get("agents", {}):
-            if pol["agents"][agent] not in pol["tiers"]:
-                errs.append(f"agents/tiers.toml: {agent} has unknown tier")
+        lint_specializations(pol, errs, warns)
         for rt, m in pol.get("runtimes", {}).items():
             for t in pol["tiers"]:
                 if t not in m:
@@ -1181,6 +1208,12 @@ def ticket_retier(up):
                     limit = min(limit, lcfg.get("max_elevations", 1))
                 if not a.reason or ":" not in a.reason or len(a.reason.split(":", 1)[1].strip()) < 8 or a.reason.split(":")[0] not in allowed:
                     raise Fail(f"--reason must start with a trigger name ({', '.join(allowed)}{'; light mode' if light else ''}) then ': <evidence>' (at least a short sentence)")
+                owner = (a.who or meta.get("owner") or "").partition("@")[0]
+                spec, sp = specialization(pol, owner)
+                ceiling = sp.get("ceiling")
+                if ceiling and new > tier_rank(ceiling) and a.reason.split(":")[0] != "safety" and not a.force:
+                    raise Fail(f"{owner} ({spec}) elevates to {ceiling} at most; hand the ticket to a specialist "
+                               f"whose ceiling allows {a.to}, use the safety trigger, or pass --force with a human's say-so")
                 if meta.get("elevations", 0) >= limit:
                     raise Fail(f"{a.id} already used {meta['elevations']} elevations{' (light-mode cap)' if light else ''}; a human decides the next")
                 meta["elevations"] = meta.get("elevations", 0) + 1
@@ -1228,7 +1261,8 @@ def cmd_packet(a):
         a.budget = cost_cfg(pol)[2].get("packet_budget", 3000) if mode == "light" else 8000
     pk = None
     try:
-        pk = pick_model(pol, rt, tier, meta.get("class"), meta["room"], a.effort, a.constraint, [n for n in (a.need or "").split(",") if n])
+        pk = pick_model(pol, rt, tier, meta.get("class"), meta["room"], a.effort, a.constraint, [n for n in (a.need or "").split(",") if n],
+                        category=specialization(pol, agent)[1].get("category"))
     except Fail as e:
         print(f"warn: no model pick ({e}); falling back to the tier's default model", file=sys.stderr)
     if pk and pk["raised"]:
@@ -1413,6 +1447,37 @@ def cmd_drop(a):
     print(f"dropped {a.name}")
 
 
+def lint_specializations(pol, errs, warns):
+    """Every agent in exactly one specialization; tiers, ceilings and categories valid."""
+    t = "agents/tiers.toml"
+    cats = load_catalog(pol)["categories"]
+    seen = {}
+    for name, sp in pol.get("specializations", {}).items():
+        for k in ("start", "ceiling"):
+            if sp.get(k) not in pol["tiers"]:
+                errs.append(f"{t}: specialization {name} has unknown {k} {sp.get(k)!r}")
+        if sp.get("start") in pol["tiers"] and sp.get("ceiling") in pol["tiers"] and tier_rank(sp["start"]) > tier_rank(sp["ceiling"]):
+            errs.append(f"{t}: specialization {name} starts above its ceiling")
+        if sp.get("category") not in cats:
+            errs.append(f"{t}: specialization {name} has unknown category {sp.get('category')!r}; one of {', '.join(cats)}")
+        for ag in sp.get("agents", []):
+            if ag in seen:
+                errs.append(f"{t}: {ag} is in both {seen[ag]} and {name}")
+            seen[ag] = name
+    for ag, tier in pol.get("agents", {}).items():
+        if tier not in pol["tiers"]:
+            errs.append(f"{t}: {ag} has unknown tier")
+    defined = {f.stem for f in (ROOT / "agents").glob("*/*.md")}
+    for ag in sorted(defined - set(seen)):
+        errs.append(f"{t}: {ag} is in no specialization")
+    for ag in sorted(set(seen) - defined) if defined else []:
+        warns.append(f"{t}: specialization lists {ag}, which has no agents/*/{ag}.md")
+    for mid, m in load_catalog(pol)["models"].items():
+        for c in m.get("best_for", []):
+            if c not in cats:
+                errs.append(f"models: {mid} is best_for unknown category {c!r}")
+
+
 def cmd_tier(a):
     pol = policy()
     if a.runtime and a.runtime not in runtimes(pol):
@@ -1428,10 +1493,14 @@ def cmd_tier(a):
     mode = current_mode(pol)[0]
     runs_at = pin_tier(pol, a.runtime, tier) if a.runtime else tier
     if a.json:
+        spec, sp = specialization(pol, a.agent)
         print(json.dumps({"tier": tier, "name": pol["tiers"][tier]["name"], "runtime": a.runtime, "model": model,
-                          "mode": mode, "runs_at": runs_at}))
+                          "mode": mode, "runs_at": runs_at, "specialization": spec, "category": sp.get("category"),
+                          "ceiling": sp.get("ceiling")}))
     else:
-        print(f"{tier} ({pol['tiers'][tier]['name']})" + (f" -> {a.runtime}:{model}" if a.runtime else "") + f" [{mode} mode]")
+        spec, sp = specialization(pol, a.agent)
+        print(f"{tier} ({pol['tiers'][tier]['name']})" + (f" -> {a.runtime}:{model}" if a.runtime else "") + f" [{mode} mode]"
+              + (f" {a.agent}: {spec}, {sp.get('category', '-')}, ceiling {sp.get('ceiling', '-')}" if spec else ""))
         if runs_at != tier:
             print(f"warn: {a.runtime} cannot pin a model per delegate; this would run and bill at {runs_at}", file=sys.stderr)
 
@@ -1487,6 +1556,8 @@ def build_parser():
     s.add_argument("--effort", help="low|medium|high|max; floors still apply")
     s.add_argument("--constraint", help="cost|speed|balanced|quality")
     s.add_argument("--need", help="comma list of model tags the work needs")
+    s.add_argument("--agent", help="use the agent's specialization: start tier and category")
+    s.add_argument("--category", help="coding|general|design (default: the agent's specialization)")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_model_pick)
     s = ms.add_parser("add", help="add or replace a model in agents/models.local.toml")
