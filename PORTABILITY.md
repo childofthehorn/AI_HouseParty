@@ -55,8 +55,9 @@ flowchart LR
 | `.agents/agents/<name>.md` | Kimi Code CLI | `name`, `description`; Kimi has no `model` field (*whether it requires other fields is unconfirmed*) |
 | `CLAUDE.md`, `GEMINI.md`, `QWEN.md` | Claude Code, Gemini CLI, Qwen Code | import `AGENTS.md` (not for Qwen, which reads it itself) and the shared + per-runtime memory indexes |
 
-`--apply-tiers` also writes each agent's tier model into the Codex, Gemini and Qwen
-files; off by default, so they use the runtime's own model.
+It also writes each agent's tier model into the Codex, Gemini and Qwen files when
+`[export] apply_tiers` is true in `agents/tiers.toml` (the default) or `--apply-tiers` is
+passed; otherwise they use the runtime's own model (`inherit`).
 
 The path globs live in `PLATFORM_GLOBS` at the top of the script. They assume the
 `AGENTS.md` layout; change them with it.
@@ -135,6 +136,9 @@ print(Runner.run_sync(house["host-agent"], "Review PR 123 against our architectu
 
 Google's docs say Gemini CLI was replaced by Antigravity CLI for unpaid and Google One users
 on 2026-06-18. Which of these files it reads is *unconfirmed*; check its docs before relying on it.
+`agents/tiers.toml` lists it as `pin = "none"` with no model names, so the cost ledger bills its
+delegates at T2 and light mode refuses to send it cheaper work. Confirm whether it can set a model
+per agent or per call, then fill in its names and set `pin = "model"`.
 
 ## What does not carry over
 

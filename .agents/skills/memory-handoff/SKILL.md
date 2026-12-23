@@ -84,6 +84,9 @@ kind: memctl-result
 ticket: T-...
 status: done            # done | blocked | needs-elevation
 by: <agent>@<runtime>
+model: <exact model id you ran on>
+tokens_in: <if you know it>
+tokens_out: <if you know it>
 ---
 ## Summary
 ## Evidence
@@ -110,6 +113,33 @@ scripts/memctl.py ticket elevate T-... --to T2 --reason "verify-failed-twice: ./
 
 Two per ticket, then a human decides. After the higher tier writes the plan, drop back with
 `ticket lower` and let a cheaper tier execute it. "It feels hard" is not a trigger.
+
+### Models, effort and constraints
+
+```bash
+scripts/memctl.py model pick --runtime <runtime> --ticket T-... --constraint cost|speed|balanced|quality [--effort low|medium|high|max] [--need <tag>] [--agent <name> | --category coding|general|design]
+```
+
+prints the model, effort level and directive for the work. The constraint picks the model and
+effort inside the ticket's tier; it never raises the tier. Class and room floors keep
+`design`, `security`, `arbitrate`, Kitchen and Safe-room work at a sensible effort. Users add or
+disable models with `model add|remove` (written to the git-ignored `agents/models.local.toml`).
+`packet` includes the directive; return the effort you ran at.
+
+### Cost: light mode, ledger, leaks
+
+```bash
+scripts/memctl.py mode light            # force the cheap path; `normal`, or `auto` to follow the budget
+scripts/memctl.py cost report --by tier # spend, share, savings versus running everything at T2
+scripts/memctl.py cost audit            # agents and runtimes that can run above their tier
+```
+
+When cost is the primary concern, run `mode light`. It drops agent start tiers, allows one
+elevation per ticket and only for `safety`, shrinks recall and packets, and refuses to
+dispatch to a runtime that would run the work above its tier. Safety floors do not move.
+A spent daily or ticket budget stops new claims and elevations until a human passes
+`--over-budget`. As a delegate, never switch to a bigger model yourself; return
+`needs-elevation`, and report the exact model id and token counts so the ledger is true.
 
 ## Hard limits
 

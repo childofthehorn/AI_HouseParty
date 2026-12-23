@@ -20,6 +20,7 @@ class Base(unittest.TestCase):
         self.tmp = pathlib.Path(tempfile.mkdtemp())
         (self.tmp / "agents").mkdir()
         shutil.copy(REAL / "agents" / "tiers.toml", self.tmp / "agents" / "tiers.toml")
+        shutil.copy(REAL / "agents" / "models.toml", self.tmp / "agents" / "models.toml")
         self._root = memctl.ROOT
         memctl.ROOT = self.tmp
         self.addCleanup(lambda: setattr(memctl, "ROOT", self._root))
@@ -282,5 +283,303 @@ class Board(Base):
         self.assertIn("open", self.ok("ticket", "list", "--status", "open"))
 
 
+class Cost(Base):
+    def set_budget(self, daily=0, ticket=0):
+        f = self.tmp / "agents" / "tiers.toml"
+        t = f.read_text().replace("daily_units = 0", f"daily_units = {daily}").replace("ticket_units = 0", f"ticket_units = {ticket}")
+        f.write_text(t)
+
+    def test_light_mode_drops_agent_defaults_but_keeps_safety_floors(self):
+        self.assertIn("T2 (architect)", self.ok("tier", "--agent", "host-agent"))
+        self.ok("mode", "light")
+        self.assertIn("T0 (scout) [light mode]", self.ok("tier", "--agent", "host-agent"))
+        self.assertIn("T1 (builder)", self.ok("tier", "--agent", "host-agent", "--room", "kitchen"))
+        self.assertIn("T2 (architect)", self.ok("tier", "--agent", "host-agent", "--room", "safe-room"))
+        self.assertIn("T2 (architect)", self.ok("tier", "--class", "security"))
+        self.ok("mode", "auto")
+        self.assertIn("T2 (architect)", self.ok("tier", "--agent", "host-agent"))
+
+    def test_env_overrides_the_mode_file(self):
+        self.ok("mode", "normal")
+        os.environ["MEMCTL_MODE"] = "light"
+        self.addCleanup(os.environ.pop, "MEMCTL_MODE", None)
+        self.assertIn("light (MEMCTL_MODE)", self.ok("mode"))
+
+    def test_light_mode_allows_only_a_safety_elevation_and_only_one(self):
+        tid = self.new_ticket("--class", "search")
+        self.ok("mode", "light")
+        err = self.bad("ticket", "elevate", tid, "--to", "T1", "--reason", "design-choice: two defensible ways to do it")
+        self.assertIn("safety", err)
+        self.assertNotIn("design-choice,", err)
+        self.ok("ticket", "elevate", tid, "--to", "T1", "--reason", "safety: touches the auth keystore path")
+        self.assertIn("light-mode cap", self.bad("ticket", "elevate", tid, "--to", "T2", "--reason", "safety: and the money path too"))
+
+    def test_light_mode_shrinks_recall_and_packets(self):
+        tid = self.new_ticket()
+        normal = self.ok("packet", tid, "--to", "claude")
+        self.ok("mode", "light")
+        light = self.ok("packet", tid, "--to", "claude")
+        self.assertIn("Mode is **light**", light)
+        self.assertIn("Light mode: keep it small", light)
+        self.assertNotIn("Light mode: keep it small", normal)
+        self.assertIn("exact model id you ran on", light)
+
+    def test_ledger_report_and_savings(self):
+        self.ok("cost", "log", "--runtime", "claude", "--tier", "T0", "--tokens-in", "1000", "--tokens-out", "250")
+        self.ok("cost", "log", "--runtime", "claude", "--tier", "T2", "--units", "50", "--agent", "x")
+        out = self.ok("cost", "report", "--by", "tier")
+        self.assertIn("T0", out)
+        self.assertIn("total", out)
+        self.assertIn("saved by tiering", out)
+        import json
+        data = json.loads(self.ok("cost", "report", "--json"))
+        self.assertEqual(data["units"], 52.0)  # T0: 1 x (1000 + 4 x 250) / 1000 = 2, T2: 50
+        self.assertGreater(data["saved_pct"], 0)
+        self.assertIn("no such", self.bad("cost", "log", "--runtime", "nope", "--tier", "T0").replace("unknown runtime", "no such"))
+        self.assertIn("negative", self.bad("cost", "log", "--runtime", "claude", "--tier", "T0", "--tokens-in", "-5"))
+
+    def test_unpinned_runtime_bills_at_session_tier_and_is_flagged(self):
+        out = self.ok("cost", "log", "--runtime", "antigravity", "--tier", "T0", "--units", "1")
+        self.assertIn("pin-leak", out)
+        self.assertIn("at T2", out)
+        self.assertIn("could not pin" if False else "cannot pin a model", self.run_cli("tier", "--runtime", "antigravity", "--class", "search")[2])
+
+    def test_bigger_model_than_the_tier_is_billed_up(self):
+        out = self.ok("cost", "log", "--runtime", "gemini", "--tier", "T0", "--model", "gemini-3-pro-preview", "--tokens-in", "1000")
+        self.assertIn("model-above-tier", out)
+        self.assertIn("at T2", out)
+        out = self.ok("cost", "log", "--runtime", "gemini", "--tier", "T0", "--model", "gemini-3-flash-preview", "--tokens-in", "1000")
+        self.assertNotIn("[", out)
+        self.assertIn("unknown-model", self.ok("cost", "log", "--runtime", "gemini", "--tier", "T0", "--model", "mystery-9"))
+
+    def test_light_mode_refuses_a_leaky_runtime_and_normal_only_warns(self):
+        tid = self.new_ticket("--class", "search")
+        code, _, err = self.run_cli("ticket", "claim", tid, "--as", "a@antigravity")
+        self.assertEqual(code, 0)
+        self.assertIn("warn:", err)
+        self.ok("ticket", "release", tid, "--as", "a@antigravity")
+        self.ok("mode", "light")
+        self.assertIn("--allow-leak", self.bad("ticket", "claim", tid, "--as", "a@antigravity"))
+        self.assertIn("--allow-leak", self.bad("packet", tid, "--to", "antigravity"))
+        self.ok("ticket", "claim", tid, "--as", "a@antigravity", "--allow-leak")
+        self.ok("ticket", "release", tid, "--as", "a@antigravity")
+        self.ok("ticket", "claim", tid, "--as", "a@gemini")
+
+    def test_daily_budget_forces_light_then_stops_new_work_until_a_human_lifts_it(self):
+        self.set_budget(daily=100)
+        tid = self.new_ticket()
+        self.assertIn("normal", self.ok("mode"))
+        self.ok("cost", "log", "--runtime", "claude", "--tier", "T1", "--units", "85")
+        self.assertIn("light (auto", self.ok("mode"))
+        self.ok("ticket", "claim", tid, "--as", "a@claude")
+        self.ok("ticket", "release", tid, "--as", "a@claude")
+        self.ok("cost", "log", "--runtime", "claude", "--tier", "T1", "--units", "20")
+        self.assertIn("--over-budget", self.bad("ticket", "claim", tid, "--as", "a@claude"))
+        self.ok("ticket", "claim", tid, "--as", "a@claude", "--over-budget")
+
+    def test_ticket_budget_stops_a_runaway_ticket(self):
+        self.set_budget(ticket=10)
+        tid, other = self.new_ticket(), self.new_ticket()
+        self.ok("cost", "log", "--runtime", "claude", "--tier", "T1", "--ticket", tid, "--units", "12")
+        self.assertIn("spent its 10 units", self.bad("ticket", "claim", tid, "--as", "a@claude"))
+        self.assertIn("spent its 10 units", self.bad("ticket", "elevate", tid, "--to", "T2", "--reason", "safety: money path touched"))
+        self.ok("ticket", "claim", other, "--as", "a@claude")
+
+    def test_ingest_books_the_cost_and_flags_a_model_that_leaked_up(self):
+        tid = self.new_ticket("--class", "search")
+        res = self.tmp / "r.md"
+        res.write_text(f"---\nkind: memctl-result\nticket: {tid}\nstatus: done\nby: a@gemini\nmodel: gemini-3-pro-preview\n"
+                       "tokens_in: 2000\ntokens_out: 500\n---\n## Summary\nfound it\n")
+        out = self.ok("ingest", str(res))
+        self.assertIn("model-above-tier", out)
+        self.assertIn("cost 100 units", out)  # T2: 25 x (2000 + 4 x 500) / 1000
+        self.assertIn(tid, self.ok("cost", "report", "--by", "ticket"))
+
+    def test_audit_flags_inheriting_agent_files_and_passes_pinned_ones(self):
+        d = self.tmp / ".gemini" / "agents"
+        d.mkdir(parents=True)
+        (d / "golang-agent.md").write_text("---\nname: golang-agent\nmodel: inherit\n---\nbody\n")
+        code, out, _ = self.run_cli("cost", "audit")
+        self.assertEqual(code, 1)
+        self.assertIn("leak: gemini/golang-agent", out)
+        (d / "golang-agent.md").write_text("---\nname: golang-agent\nmodel: gemini-3-flash-preview\n---\nbody\n")
+        self.assertIn("0 agent files", self.run_cli("cost", "audit")[1])
+        (d / "golang-agent.md").write_text("---\nname: golang-agent\nmodel: gemini-3-pro-preview\n---\nbody\n")
+        self.assertIn("above its default T1", self.run_cli("cost", "audit")[1])
+
+    def test_shipped_policy_pins_exported_agents_to_their_tier(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("export_agents", REAL / "scripts" / "export-agents.py")
+        ex = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ex)
+        self.assertTrue(ex.pins_tiers(self.tmp))
+        files = ex.render(REAL, ex.pins_tiers(self.tmp))
+        self.assertIn('model: "gemini-3-flash-preview"', files[".gemini/agents/golang-agent.md"])
+        self.assertNotIn("inherit", files[".qwen/agents/golang-agent.md"].split("---")[1])
+        f = self.tmp / "agents" / "tiers.toml"
+        f.write_text(f.read_text().replace("apply_tiers = true", "apply_tiers = false"))
+        self.assertFalse(ex.pins_tiers(self.tmp))
+
+    def test_lint_rejects_bad_cost_policy(self):
+        (self.tmp / ".claude" / "agent-memory").mkdir(parents=True)
+        f = self.tmp / "agents" / "tiers.toml"
+        f.write_text(f.read_text().replace('elevation_triggers = ["safety"]', 'elevation_triggers = ["vibes"]').replace('pin = "none"', 'pin = "maybe"'))
+        code, out, _ = self.run_cli("lint")
+        self.assertEqual(code, 1)
+        self.assertIn("vibes", out)
+        self.assertIn("pin must be", out)
+
+    def test_the_real_policy_lints_clean_of_cost_errors(self):
+        pol = memctl.tomllib.loads((REAL / "agents" / "tiers.toml").read_text())
+        for rt, r in pol["runtimes"].items():
+            self.assertIn(r.get("pin", "model"), ("model", "session", "none"), rt)
+        self.assertEqual(pol["runtimes"]["antigravity"]["pin"], "none")
+
+
+class Models(Base):
+    def pick(self, *argv):
+        import json
+        return json.loads(self.ok("model", "pick", *argv, "--json"))
+
+    def test_constraint_sets_effort_and_prefers_by_its_rule(self):
+        self.assertEqual(self.pick("--runtime", "claude", "--class", "search")["effort"], "medium")
+        r = self.pick("--runtime", "claude", "--class", "search", "--constraint", "cost")
+        self.assertEqual((r["model"], r["effort"], r["tier"]), ("claude-haiku-5-5", "low", "T0"))
+        self.assertEqual(self.pick("--runtime", "claude", "--class", "implement", "--constraint", "quality")["effort"], "high")
+        self.assertEqual(self.pick("--runtime", "claude", "--class", "design", "--constraint", "quality")["model"], "claude-fable-5-1")
+        self.assertEqual(self.pick("--runtime", "claude", "--class", "design", "--constraint", "cost")["model"], "claude-opus-5-5")
+
+    def test_floors_beat_the_constraint_and_light_mode(self):
+        self.assertEqual(self.pick("--runtime", "claude", "--class", "security", "--constraint", "cost")["effort"], "high")
+        self.assertEqual(self.pick("--runtime", "claude", "--class", "implement", "--room", "safe-room", "--effort", "low")["effort"], "high")
+        self.assertEqual(self.pick("--runtime", "claude", "--class", "implement", "--room", "kitchen", "--constraint", "cost")["effort"], "medium")
+        self.ok("mode", "light")
+        self.assertEqual(self.pick("--runtime", "claude", "--class", "implement", "--constraint", "quality")["effort"], "medium")
+        self.assertEqual(self.pick("--runtime", "claude", "--class", "design", "--constraint", "quality")["effort"], "high")
+        self.assertEqual(self.pick("--runtime", "claude", "--class", "design", "--effort", "max")["effort"], "max")
+        self.assertEqual(self.pick("--runtime", "claude", "--class", "search")["effort"], "low")
+
+    def test_effort_is_clamped_to_what_the_model_supports(self):
+        r = self.pick("--runtime", "gemini", "--class", "implement", "--effort", "medium")
+        self.assertEqual((r["effort"], r["native"]), ("low", "thinking_level=low"))
+        self.assertTrue(any("supports" in n for n in r["notes"]))
+
+    def test_need_filters_on_tags_and_a_higher_tier_is_flagged_as_an_elevation(self):
+        self.assertEqual(self.pick("--runtime", "gemini", "--class", "design", "--need", "multimodal")["model"], "gemini-3-pro-preview")
+        self.assertIn("no model on claude", self.bad("model", "pick", "--runtime", "claude", "--class", "search", "--need", "nope"))
+        self.ok("model", "add", "--id", "q-vision", "--runtime", "qwen", "--tiers", "T2", "--tags", "vision")
+        r = self.pick("--runtime", "qwen", "--class", "implement", "--need", "vision")
+        self.assertEqual((r["model"], r["tier"], r["raised"]), ("q-vision", "T2", True))
+        tid = self.new_ticket()
+        self.assertIn("elevation", self.bad("packet", tid, "--to", "qwen", "--need", "vision"))
+
+    def test_user_models_override_disable_and_load_from_an_env_path(self):
+        self.ok("model", "add", "--id", "mine", "--runtime", "qwen", "--tiers", "T1", "--tags", "coding,fast", "--cost", "0.5",
+                "--efforts", "low,high", "--directive", "Prefer small diffs.")
+        self.assertIn("mine", self.ok("model", "list", "--runtime", "qwen"))
+        r = self.pick("--runtime", "qwen", "--class", "implement", "--constraint", "cost")
+        self.assertEqual(r["model"], "mine")
+        self.assertIn("Prefer small diffs.", r["directive"])
+        self.ok("model", "remove", "qwen3.8-flash")
+        self.assertIn("(disabled)", self.ok("model", "list", "--runtime", "qwen"))
+        self.ok("model", "remove", "mine")
+        self.assertNotIn("mine", self.ok("model", "list", "--runtime", "qwen"))
+        self.assertNotEqual(self.pick("--runtime", "qwen", "--class", "implement")["model"], "qwen3.8-flash")
+        alt = self.tmp / "elsewhere.toml"
+        alt.write_text('[models."env-model"]\nruntime = "kimi"\ntiers = ["T0"]\ncost = 0.1\n')
+        os.environ["MEMCTL_MODELS"] = str(alt)
+        self.addCleanup(os.environ.pop, "MEMCTL_MODELS", None)
+        self.assertEqual(self.pick("--runtime", "kimi", "--class", "search", "--constraint", "cost")["model"], "env-model")
+
+    def test_bad_input_is_refused(self):
+        self.assertIn("unknown runtime", self.bad("model", "add", "--id", "x", "--runtime", "nope", "--tiers", "T1"))
+        self.assertIn("unknown tier", self.bad("model", "add", "--id", "x", "--runtime", "qwen", "--tiers", "T9"))
+        self.assertIn("unknown effort", self.bad("model", "add", "--id", "x", "--runtime", "qwen", "--tiers", "T1", "--efforts", "turbo"))
+        self.assertIn("--cost", self.bad("model", "add", "--id", "x", "--runtime", "qwen", "--tiers", "T1", "--cost", "0"))
+        self.assertIn("model ids", self.bad("model", "add", "--id", "a b", "--runtime", "qwen", "--tiers", "T1"))
+        self.assertIn("unknown constraint", self.bad("model", "pick", "--runtime", "claude", "--constraint", "vibes"))
+        self.assertIn("unknown effort", self.bad("model", "pick", "--runtime", "claude", "--effort", "turbo"))
+        self.assertIn("no model", self.bad("model", "remove", "ghost"))
+
+    def test_packet_carries_effort_and_directive_and_ingest_scales_cost_by_effort(self):
+        tid = self.new_ticket("--class", "review")
+        out = self.ok("packet", tid, "--to", "claude", "--effort", "high")
+        self.assertIn("Effort **high**", out)
+        self.assertIn("Findings first, ranked", out)
+        self.assertIn("effort: high", out)
+        base = self.ok("cost", "log", "--runtime", "claude", "--tier", "T1", "--tokens-in", "1000")
+        high = self.ok("cost", "log", "--runtime", "claude", "--tier", "T1", "--tokens-in", "1000", "--effort", "max")
+        self.assertIn("logged 5 units", base)
+        self.assertIn("logged 20 units", high)
+
+    def test_lint_rejects_a_bad_catalog(self):
+        (self.tmp / ".claude" / "agent-memory").mkdir(parents=True)
+        f = self.tmp / "agents" / "models.toml"
+        f.write_text(f.read_text().replace('prefer = "best"', 'prefer = "bestest"').replace('tiers = ["T0"]\ntags = ["fast", "cheap", "triage"', 'tiers = ["T7"]\ntags = ["fast", "cheap", "triage"', 1))
+        code, out, _ = self.run_cli("lint")
+        self.assertEqual(code, 1)
+        self.assertIn("prefer must be", out)
+        self.assertIn("unknown tier 'T7'", out)
+
+    def test_lint_warns_on_an_oversized_platform_file_only(self):
+        (self.tmp / ".claude" / "agent-memory").mkdir(parents=True)
+        (self.tmp / "platform").mkdir()
+        (self.tmp / "platform" / "AGENTS.big.md").write_text("x" * (memctl.PLATFORM_WARN + 1))
+        (self.tmp / "platform" / "AGENTS.small.md").write_text("x")
+        code, out, _ = self.run_cli("lint")
+        self.assertEqual(code, 0)
+        self.assertIn("AGENTS.big.md is", out)
+        self.assertNotIn("AGENTS.small.md", out)
+
+    def test_every_shipped_model_matches_the_policy(self):
+        pol = memctl.tomllib.loads((REAL / "agents" / "tiers.toml").read_text())
+        cat = memctl.tomllib.loads((REAL / "agents" / "models.toml").read_text())
+        names = {n for r in pol["runtimes"].values() for n in r.values() if isinstance(n, str) and n.startswith(("gemini", "qwen", "kimi"))}
+        self.assertLessEqual(names, set(cat["models"]), "tiers.toml names a model the catalog lacks")
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class Specializations(Base):
+    def pick(self, *argv):
+        import json
+        return json.loads(self.ok("model", "pick", *argv, "--json"))
+
+    def test_agent_tier_comes_from_its_specialization(self):
+        pol = memctl.policy()
+        self.assertEqual(memctl.specialization(pol, "golang-agent")[0], "language")
+        self.assertEqual(memctl.resolve_tier(pol, "market-research-agent"), "T0")
+        self.assertEqual(memctl.resolve_tier(pol, "career-eng-agent"), "T1")
+        self.assertEqual(memctl.resolve_tier(pol, "host-agent"), "T2")
+        self.assertEqual(memctl.resolve_tier(pol, "market-research-agent", room="kitchen"), "T1")  # floors still win
+
+    def test_category_picks_the_model_best_for_the_work(self):
+        self.assertEqual(self.pick("--runtime", "qwen", "--agent", "golang-agent")["model"], "qwen3-coder-plus")
+        self.assertEqual(self.pick("--runtime", "qwen", "--agent", "customer-product-agent")["model"], "qwen3.8-flash")
+        self.assertEqual(self.pick("--runtime", "claude", "--tier", "T2", "--category", "design")["model"], "claude-fable-5-1")
+        self.assertEqual(self.pick("--runtime", "claude", "--tier", "T2", "--category", "coding")["model"], "claude-opus-5-5")
+        # cost constraint: price decides, the category only breaks ties
+        self.assertEqual(self.pick("--runtime", "qwen", "--agent", "golang-agent", "--constraint", "cost")["model"], "qwen3.8-flash")
+        self.assertIn("unknown category", self.bad("model", "pick", "--runtime", "claude", "--category", "poetry"))
+
+    def test_elevation_stops_at_the_owners_ceiling(self):
+        tid = self.new_ticket("--class", "search")
+        self.ok("ticket", "claim", tid, "--as", "market-research-agent@claude")
+        self.ok("ticket", "elevate", tid, "--to", "T1", "--reason", "design-choice: two sources disagree on market size")
+        err = self.bad("ticket", "elevate", tid, "--to", "T2", "--reason", "conflict: two reports disagree on it")
+        self.assertIn("ceiling", err)
+        self.ok("ticket", "elevate", tid, "--to", "T2", "--reason", "safety: the brief now touches billing data")
+
+    def test_lint_requires_every_agent_in_exactly_one_specialization(self):
+        (self.tmp / ".claude" / "agent-memory").mkdir(parents=True)
+        d = self.tmp / "agents" / "misc"
+        d.mkdir()
+        (d / "stray-agent.md").write_text("---\nname: stray-agent\n---\n")
+        code, out, _ = self.run_cli("lint")
+        self.assertEqual(code, 1)
+        self.assertIn("stray-agent is in no specialization", out)
+        f = self.tmp / "agents" / "tiers.toml"
+        f.write_text(f.read_text().replace('agents = ["career-eng-agent"]', 'agents = ["career-eng-agent", "golang-agent"]'))
+        self.assertIn("golang-agent is in both", self.run_cli("lint")[1])

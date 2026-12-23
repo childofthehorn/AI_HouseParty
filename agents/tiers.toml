@@ -60,39 +60,98 @@ triggers = [
 # After a higher tier decides, hand the written plan to a lower tier to execute.
 plan-high-execute-low = true
 
-# Runtime -> model per tier. Claude Code takes these aliases in a subagent's
+# Cost control. Units are relative, not dollars: a call is billed at
+# tier cost x (input + out_weight x output tokens) / unit_tokens. Budgets of 0 mean
+# "no cap". Nothing here talks to a billing API; `memctl.py cost log` records what
+# the agent or the dispatcher reports, and `cost report` adds it up.
+[cost]
+out_weight = 4
+unit_tokens = 1000
+# A call with no token counts is billed as this many thousand tokens.
+default_call_ktokens = 4
+# Mode when neither MEMCTL_MODE, `memctl.py mode` nor the budget says otherwise.
+default_mode = "normal"
+
+[cost.budget]
+ticket_units = 0
+daily_units = 0
+# Fraction of daily_units at which mode flips to light by itself. At 100% new
+# claims and elevations stop until a human passes --over-budget.
+auto_light_at = 0.8
+
+# Light mode, for when cost is the primary concern. It never lowers a safety floor:
+# Kitchen stays T1 and Safe-room stays T2, and `security` work stays T2.
+[cost.light]
+ignore_agent_defaults = true
+max_elevations = 1
+elevation_triggers = ["safety"]
+max_effort = "medium"   # effort ceiling in light mode; class and room floors still win
+recall_budget = 4000
+packet_budget = 3000
+# Refuse to dispatch work to a runtime whose delegate would run above the ticket's
+# tier (see `pin` below), unless the dispatcher passes --allow-leak.
+refuse_leaks = true
+
+# Runtime -> model per tier. `pin` says whether a delegate's model can be set per
+# call: "model" (the dispatcher or agent file names it), "session" (the delegate runs
+# on whatever the session runs on) or "none" (unconfirmed). Anything but "model"
+# leaks upward: a T0 delegate runs, and is billed, at `session_tier`. Claude Code takes these aliases in a subagent's
 # `model:` field and in the Agent tool's `model` parameter (aliases drift as models
 # ship; pin full IDs where you need reproducible tiers). An empty name means no
 # official name was confirmed: set it before routing work there.
 [runtimes.claude]
+pin = "model"
 verified = "2026-12-20"   # code.claude.com/docs/en/model-config
 T0 = "haiku"
 T1 = "sonnet"
 T2 = "opus"
 
 [runtimes.gemini]
+pin = "model"
 verified = "2026-12-20"   # geminicli.com/docs/cli/model; no Flash-Lite ID is documented
 T0 = "gemini-3-flash-preview"
 T1 = "gemini-3-flash-preview"
 T2 = "gemini-3-pro-preview"
 
 [runtimes.codex]
+pin = "model"
 verified = "unverified"   # no model names confirmed; set in ~/.codex/config.toml too
 T0 = ""
 T1 = ""
 T2 = ""
 
 [runtimes.qwen]
+pin = "model"
 verified = "2026-12-20"   # Alibaba Cloud Model Studio, Claude Code page (Token Plan mapping)
 T0 = "qwen3.6-flash"
 T1 = "qwen3.8-flash"
 T2 = "qwen4-max"          # coding-tuned alternative for T1: qwen3-coder-plus
 
 [runtimes.kimi]
+pin = "session"
+session_tier = "T1"   # kimi-k3 unless ~/.kimi-code/config.toml says otherwise
 verified = "2026-12-20"   # platform.kimi.ai/docs/models; no cheaper Kimi tier is published
 T0 = "kimi-k3"
 T1 = "kimi-k3"
 T2 = "kimi-k3.1-pro"
+
+# Antigravity CLI replaced Gemini CLI for unpaid and Google One users. Its agent files,
+# model field and per-delegate pinning are unconfirmed, so it is treated as unpinned
+# and billed at session_tier until someone checks its docs and fills this in.
+[runtimes.antigravity]
+pin = "none"
+session_tier = "T2"
+verified = "unverified"
+T0 = ""
+T1 = ""
+T2 = ""
+
+# Generated agent files (scripts/export-agents.py). With apply_tiers on, each Gemini,
+# Qwen and Codex agent pins its default tier's model instead of `inherit`, so a cheap
+# agent cannot run, and bill, at the parent session's tier. A runtime with no model
+# name for the tier still gets `inherit` (Codex today); `memctl.py cost audit` lists it.
+[export]
+apply_tiers = true
 
 # Extra memory scopes an agent reads besides its own (team lessons it must hold
 # delegates to).
@@ -100,47 +159,113 @@ T2 = "kimi-k3.1-pro"
 host-agent = ["stacy-agent"]
 eng-manager-agent = ["stacy-agent"]
 
-# Default tier per agent: where its own work starts. Orchestrators and directors
-# run higher because a wrong routing or priority call costs more than the tokens.
+# Specializations: every agent belongs to exactly one (`memctl.py lint` checks it).
+#   start    tier the agent's own work starts at (class and room floors can raise it)
+#   ceiling  highest tier `ticket elevate` reaches for an agent here; past it needs the
+#            `safety` trigger or a human's --force, or hand the ticket to a specialist above
+#   category what its models must be best at: coding, general or design (the list and the
+#            models' `best_for` are in agents/models.toml); it picks the model inside the
+#            tier and never raises the tier
+# Thinking-heavy roles where a wrong call is costly start at T2; hands-on specialists
+# build at T1 and elevate on evidence; research starts as a scout.
+[specializations.orchestration]
+use = "decompose, route and track multi-agent work; enforce house rules"
+start = "T2"
+ceiling = "T2"
+category = "general"
+agents = ["host-agent", "eng-manager-agent"]
+
+[specializations.architecture]
+use = "system design, senior review, simplify-or-reuse calls"
+start = "T2"
+ceiling = "T2"
+category = "coding"
+agents = ["principal-eng-agent"]
+
+[specializations.leadership]
+use = "org, roadmap and function-level decisions (engineering, product, design)"
+start = "T2"
+ceiling = "T2"
+category = "general"
+agents = ["dir-eng-agent", "dir-product-agent", "dir-design-agent"]
+
+[specializations.review]
+use = "house-rule review, verification after code is written, responsive chat"
+start = "T1"
+ceiling = "T2"
+category = "coding"
+agents = ["stacy-agent"]
+
+[specializations.mobile]
+use = "Android, iOS, Kotlin Multiplatform and Compose Multiplatform apps"
+start = "T1"
+ceiling = "T2"
+category = "coding"
+agents = ["android-agent", "ios-agent", "kmp-agent", "cmp-agent"]
+
+[specializations.language]
+use = "one language or build tool: idioms, migrations, dependency hygiene"
+start = "T1"
+ceiling = "T2"
+category = "coding"
+agents = ["kotlin-agent", "swift-agent", "golang-agent", "gradle-agent"]
+
+[specializations.backend]
+use = "server-side services and runtimes"
+start = "T1"
+ceiling = "T2"
+category = "coding"
+agents = ["kotlin-springboot-agent", "java-spring-agent", "javascript-runtime-agent"]
+
+[specializations.web]
+use = "browser front end: React, vanilla JS/TS, HTML/CSS"
+start = "T1"
+ceiling = "T2"
+category = "coding"
+agents = ["frontend-web-agent", "javascript-web-agent", "react-web-agent"]
+
+[specializations.infrastructure]
+use = "cloud, containers, clusters and IaC; mistakes are expensive, so it may reach T2"
+start = "T1"
+ceiling = "T2"
+category = "coding"
+agents = ["aws-agent", "gcp-agent", "google-api-agent", "kubernetes-agent", "terraform-agent", "docker-agent"]
+
+[specializations.data]
+use = "pipelines, warehouses, analytics instrumentation, no-code data tools"
+start = "T1"
+ceiling = "T2"
+category = "coding"
+agents = ["airflow-agent", "snowflake-data-agent", "snowflake-insights-agent", "googleanalytics-agent", "airtable-agent"]
+
+[specializations.product]
+use = "feature shaping, prioritisation, API and customer product calls"
+start = "T1"
+ceiling = "T2"
+category = "general"
+agents = ["customer-product-agent", "backend-product-agent", "mobile-product-agent"]
+
+[specializations.design]
+use = "UI/UX and accessibility review against platform guidelines"
+start = "T1"
+ceiling = "T2"
+category = "design"
+agents = ["mobile-design-agent", "web-design-agent", "accessibility-agent"]
+
+[specializations.research]
+use = "gather and summarise market and user evidence; synthesis elevates to T1"
+start = "T0"
+ceiling = "T1"
+category = "general"
+agents = ["market-research-agent", "user-researcher-agent"]
+
+[specializations.mentoring]
+use = "career and leveling conversations; judgment, not code"
+start = "T1"
+ceiling = "T1"
+category = "general"
+agents = ["career-eng-agent"]
+
+# Per-agent overrides of the specialization's start tier. Keep this empty unless one
+# agent really differs from its peers, and say why in a comment.
 [agents]
-host-agent = "T2"
-eng-manager-agent = "T2"
-principal-eng-agent = "T2"
-dir-eng-agent = "T2"
-dir-design-agent = "T2"
-dir-product-agent = "T2"
-career-eng-agent = "T2"
-stacy-agent = "T1"
-market-research-agent = "T1"
-user-researcher-agent = "T1"
-customer-product-agent = "T1"
-backend-product-agent = "T1"
-mobile-product-agent = "T1"
-mobile-design-agent = "T1"
-web-design-agent = "T1"
-accessibility-agent = "T1"
-android-agent = "T1"
-kmp-agent = "T1"
-cmp-agent = "T1"
-kotlin-agent = "T1"
-kotlin-springboot-agent = "T1"
-java-spring-agent = "T1"
-swift-agent = "T1"
-ios-agent = "T1"
-golang-agent = "T1"
-frontend-web-agent = "T1"
-javascript-web-agent = "T1"
-javascript-runtime-agent = "T1"
-react-web-agent = "T1"
-gradle-agent = "T1"
-aws-agent = "T1"
-gcp-agent = "T1"
-google-api-agent = "T1"
-kubernetes-agent = "T1"
-terraform-agent = "T1"
-docker-agent = "T1"
-airflow-agent = "T1"
-airtable-agent = "T1"
-googleanalytics-agent = "T1"
-snowflake-insights-agent = "T1"
-snowflake-data-agent = "T1"

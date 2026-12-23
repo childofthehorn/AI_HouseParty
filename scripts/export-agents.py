@@ -20,8 +20,9 @@ Targets (see PORTABILITY.md for what each runtime reads):
   context  CLAUDE.md, GEMINI.md, QWEN.md    thin roots that import AGENTS.md (where the runtime
                                             does not read it itself) and the memory indexes
 
---apply-tiers writes each agent's tier model (agents/tiers.toml) into the codex, gemini and
-qwen files. Off by default: those files then use the runtime's own model ("inherit").
+Each agent's tier model (agents/tiers.toml) is written into the codex, gemini and qwen files
+when `[export] apply_tiers` is true there, or with --apply-tiers. Otherwise those files use
+the runtime's own model ("inherit").
 """
 import argparse
 import functools
@@ -97,7 +98,8 @@ def load_agents(root):
 def tier_model(root, name, runtime):
     """Model for an agent's default tier on a runtime, or None if unset."""
     pol = tomllib.loads((root / "agents" / "tiers.toml").read_text())
-    tier = pol.get("agents", {}).get(name)
+    tier = pol.get("agents", {}).get(name) or next(
+        (sp.get("start") for sp in pol.get("specializations", {}).values() if name in sp.get("agents", [])), None)
     return (pol.get("runtimes", {}).get(runtime, {}).get(tier) or None) if tier else None
 
 
@@ -149,6 +151,12 @@ def trim_body(body, cap, src):
     if len(out) > cap:
         out = intro[: cap - len(pointer) - 1] + "\n" + pointer
     return out
+
+
+def pins_tiers(root):
+    """True when agents/tiers.toml asks for tier models in the generated files."""
+    pol = tomllib.loads((root / "agents" / "tiers.toml").read_text())
+    return bool(pol.get("export", {}).get("apply_tiers"))
 
 
 def render(root, apply_tiers=False):
@@ -276,7 +284,7 @@ def main():
     if unknown:
         ap.error(f"unknown targets: {', '.join(sorted(unknown))}")
 
-    files = {p: c for p, c in render(ROOT, args.apply_tiers).items() if wanted(p, targets)}
+    files = {p: c for p, c in render(ROOT, args.apply_tiers or pins_tiers(ROOT)).items() if wanted(p, targets)}
     validate(files)
     out = pathlib.Path(args.out)
 
